@@ -7,7 +7,6 @@ import GraphBar from "../bars/GraphBar";
 import TableComponent from "../components/Table";
 import { useStateMachine } from "little-state-machine";
 import { updateIsLoading, updateShowError, updateThresholds, updateTooManyModal } from "../common/UpdateActions";
-import { Font, FontLoader } from "three/examples/jsm/loaders/FontLoader";
 import "../styles/Result.css";
 import ErrorScreen from "../components/ErrorScreen";
 import CytoscapejsComponentself from "../components/Cytoscapejs";
@@ -44,26 +43,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const [currGraphRef, setCurrGraphRef] = useState<graphRef>(React.createRef<graphRef>() as graphRef);
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-          setClickedVector(state.vectorsHeaders[0]);
-          let loader = new FontLoader();
-          loader.load(
-            "https://threejs.org/examples/fonts/optimer_regular.typeface.json",
-            (loaded_font) => {
-              setFont(loaded_font);
-            }
-          );
-      } catch (err) {
-        console.log('failed loading font!', err);
-        return;
-      }
-    };
-
-    fetchData();
+    setClickedVector(state.vectorsHeaders[0]);
   }, [state.fileName, state.vectorsHeaders]);
 
-  const [font, setFont] = useState<Font | null>(null);
   const [error, setError] = useState(false);
 
   useEffect(() => {
@@ -174,7 +156,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           <div className="graph-canvas">
             {error && <ErrorScreen />}
             {!error && openTable && <TableComponent data={graphData} clickedVector={clickedVector} />}
-            {!error && !openTable && font && (
+            {!error && !openTable && (
               <CytoscapejsComponentself
                 graphData={graphData}
                 clickedVector={clickedVector}

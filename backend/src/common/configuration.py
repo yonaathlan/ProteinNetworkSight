@@ -1,7 +1,7 @@
 from configparser import ConfigParser
 import os.path
 from psycopg2 import connect, DatabaseError
-from psycopg2.pool import SimpleConnectionPool
+from psycopg2.pool import ThreadedConnectionPool
 from psycopg2.extensions import connection
 from contextlib import contextmanager
 
@@ -16,7 +16,7 @@ class PostgresDB:
 
     def connect(self):
         params = configDb(filename=os.environ['DB_CONFIG'])
-        self.pool = SimpleConnectionPool(**params, minconn=os.environ["DB_minconn"], maxconn=os.environ["DB_maxconn"])
+        self.pool = ThreadedConnectionPool(**params, minconn=os.environ["DB_minconn"], maxconn=os.environ["DB_maxconn"])
         return self.pool
 
     @contextmanager
