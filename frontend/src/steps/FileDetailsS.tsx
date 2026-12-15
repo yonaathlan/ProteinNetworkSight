@@ -2,37 +2,143 @@ import { FC, useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { IStepProps } from "../@types/props";
 import { useStateMachine } from "little-state-machine";
-import { updateFileDetails, updateIsLoading, updateThresholds, updateShowError, updateTooManyModal } from "../common/UpdateActions";
+import {
+  updateFileDetails,
+  updateIsLoading,
+  updateThresholds,
+  updateShowError,
+  updateTooManyModal,
+} from "../common/UpdateActions";
 import { OptionType } from "../@types/json";
 import WindowedSelect from "react-windowed-select";
 import ClipLoader from "react-spinners/ClipLoader";
-import {organism } from "../assets/OrganismFile";
+import { organism } from "../assets/OrganismFile";
 import "../styles/FileDetails.css";
-import { get, setMany } from 'idb-keyval';
-import { headers } from "../assets/DefualtFile";
-import ThresholdsModal from '../components/thresholdModal';
-import { threshMap } from "../@types/global";
-
-import { defaultThresholds } from "../Constants";
+import { get, setMany } from "idb-keyval";
+import ThresholdsModal from "../components/thresholdModal";
+import {
+  NormalizationMethod,
+  NormalizationParams,
+  threshMap,
+} from "../@types/global";
+import { defaultThresholds, MAX_LINES_PER_FILE } from "../Constants";
+import { deduplicateByIdColumn } from "../common/ingestion";
+import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
+import {
+  computeNormalizationParamsFromColumn,
+  getDefaultThresholdsForMethod,
+  normalizeScalar,
+  parseNumericCell,
+} from "../common/normalization";
 
 type formValues = {
   idHeader: string;
-  vectorsPrefix: string;
   scoreThreshold: number;
   positiveThreshold: number;
   negativeThreshold: number;
   organism: string;
-  thresholds:{};
+  thresholds: {};
 };
 
+function defaultSelectedFromPrefix(
+  headers: string[],
+  idHeader: string,
+  prefix: string
+): string[] {
+  const candidates = headers.filter((h) => h !== idHeader);
+  if (prefix && prefix.trim() !== "") {
+    const matched = candidates.filter((h) => h.startsWith(prefix));
+    if (matched.length > 0) return matched;
+  }
+  return candidates;
+}
 
 const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
-  const { state, actions } = useStateMachine({ updateFileDetails, updateIsLoading ,updateThresholds, updateShowError, updateTooManyModal});
-  const [selectedOption, setSelectedOption] = useState<OptionType>({...state.organism});
-  const [threholdsNotInUse, setThreholdsNotInUse] = useState<boolean>(Object.keys(state.thresholds).length !== 0);
+  const { state, actions } = useStateMachine({
+    updateFileDetails,
+    updateIsLoading,
+    updateThresholds,
+    updateShowError,
+    updateTooManyModal,
+  });
+
+  const initialIdHeader = state.headers.includes(state.idHeader)
+    ? state.idHeader
+    : state.headers[0] ?? "";
+
+  const [selectedOption, setSelectedOption] = useState<OptionType>({
+    ...state.organism,
+  });
+  const [threholdsNotInUse, setThreholdsNotInUse] = useState<boolean>(
+    Object.keys(state.thresholds).length !== 0
+  );
   const [isModalOpen, setIsModalOpen] = useState(false);
 
+  const [prefixFilter, setPrefixFilter] = useState<string>(
+    state.vectorsPrefix ?? ""
+  );
+  const [selectedVectors, setSelectedVectors] = useState<string[]>(() =>
+    state.vectorsHeaders.length > 0
+      ? state.vectorsHeaders.filter(
+          (h) => state.headers.includes(h) && h !== initialIdHeader
+        )
+      : defaultSelectedFromPrefix(
+          state.headers,
+          initialIdHeader,
+          state.vectorsPrefix
+        )
+  );
+  const [vectorNorms, setVectorNorms] = useState<{
+    [vector: string]: NormalizationMethod;
+  }>(() => {
+    const init: { [vector: string]: NormalizationMethod } = Object.create(null);
+    for (const h of state.headers) {
+      if (isSafeKey(h)) {
+        safeSet(init, h, safeGet(state.normalization, h) ?? "none");
+      }
+    }
+    return init;
+  });
+  const [globalNorm, setGlobalNorm] = useState<NormalizationMethod>("none");
+  const [vectorError, setVectorError] = useState<string | null>(null);
+  const [thresholdError, setThresholdError] = useState<string | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    watch,
+    setValue,
+    formState: { errors },
+  } = useForm<formValues>({
+    defaultValues: {
+      idHeader: initialIdHeader,
+      scoreThreshold: state.scoreThreshold,
+      positiveThreshold: defaultThresholds.pos,
+      negativeThreshold: defaultThresholds.neg,
+    },
+  });
+
+  const watchedIdHeader = watch("idHeader") || initialIdHeader;
+
+  useEffect(() => {
+    if (state.headers.length > 0 && !state.headers.includes(watchedIdHeader)) {
+      setValue("idHeader", state.headers[0]);
+    }
+  }, [state.headers, watchedIdHeader, setValue]);
+
+  useEffect(() => {
+    setSelectedVectors((prev) => prev.filter((h) => h !== watchedIdHeader));
+  }, [watchedIdHeader]);
+
+  const availableVectors = state.headers.filter(
+    (h) => h !== watchedIdHeader && isSafeKey(h)
+  );
+
   const openModal = () => {
+    if (selectedVectors.length === 0) {
+      setVectorError("Please select at least one vector column.");
+      return;
+    }
     setIsModalOpen(true);
   };
 
@@ -41,76 +147,216 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
   };
 
   const collectThresholds = async (thresholds: Array<Array<number>>) => {
-    const mappedThresholds = thresholds.map((item, index) => ({[`${state.headers[index + 1]}`]: item}));
-    const resultObject = mappedThresholds.reduce((acc, item) => {
-      const key = Object.keys(item)[0];
-      acc[key] = {pos: item[key][0], neg: item[key][1]};
-      return acc;
-    }, {} as { [key: string]: threshMap });
-    actions.updateThresholds({thresholds: resultObject});
+    const resultObject: { [key: string]: threshMap } = Object.create(null);
+    selectedVectors.forEach((header, index) => {
+      if (!isSafeKey(header)) return;
+      const pair = thresholds[index] ?? [
+        Number(watch("positiveThreshold")),
+        Number(watch("negativeThreshold")),
+      ];
+      safeSet(resultObject, header, { pos: pair[0], neg: pair[1] });
+    });
+    actions.updateThresholds({ thresholds: resultObject });
     closeModal();
     setThreholdsNotInUse(true);
-    return resultObject
-  }
+    return resultObject;
+  };
 
-  const {
-    register,
-    handleSubmit,
-    watch,
-    formState: { errors },
-  } = useForm<formValues>();
+  const toggleVector = (header: string) => {
+    setVectorError(null);
+    setSelectedVectors((prev) =>
+      prev.includes(header)
+        ? prev.filter((item) => item !== header)
+        : [...prev, header]
+    );
+  };
+
+  const applyPrefixFilter = () => {
+    setVectorError(null);
+    const trimmed = prefixFilter.trim();
+    const next = trimmed
+      ? availableVectors.filter((h) => h.startsWith(trimmed))
+      : [...availableVectors];
+    setSelectedVectors(next);
+  };
+
+  const selectAllVectors = () => {
+    setVectorError(null);
+    setSelectedVectors([...availableVectors]);
+  };
+
+  const clearSelectedVectors = () => {
+    setSelectedVectors([]);
+  };
+
+  const handleGlobalNormChange = (method: NormalizationMethod) => {
+    setGlobalNorm(method);
+    setVectorNorms((prev) => {
+      const next: { [vector: string]: NormalizationMethod } = Object.create(null);
+      for (const k of Object.keys(prev)) {
+        if (isSafeKey(k)) {
+          safeSet(next, k, prev[k]);
+        }
+      }
+      for (const h of selectedVectors) {
+        if (isSafeKey(h)) {
+          safeSet(next, h, method);
+        }
+      }
+      return next;
+    });
+    if (!threholdsNotInUse) {
+      const defaults = getDefaultThresholdsForMethod(method);
+      setValue("positiveThreshold", defaults.pos);
+      setValue("negativeThreshold", defaults.neg);
+    }
+  };
 
   const onSubmit = async (data: formValues) => {
-    try {
-      actions.updateIsLoading({isLoading: true});
-      console.log("formValues: ", data);
-      const rawProteins = await get("json");
-      const headers = state.headers;
+    setVectorError(null);
+    setThresholdError(null);
 
-      const idIndex = state.headers.indexOf(data.idHeader);
+    if (selectedVectors.length === 0) {
+      setVectorError("Please select at least one vector column.");
+      return;
+    }
 
-      // Normalize protein names
-      const proteins = normalizeProteins(rawProteins, idIndex);
+    const scoreThresh = Number(data.scoreThreshold);
+    if (!Number.isFinite(scoreThresh) || scoreThresh < 0 || scoreThresh > 1) {
+      setThresholdError(
+        "STRING score threshold must be a finite number between 0 and 1."
+      );
+      return;
+    }
 
-      // Extract protein names
-      const proteinsNames = new Array(proteins.length);
-      for (let i = 0; i < proteins.length; i++) {
-        proteinsNames[i] = proteins[i][idIndex];
-      }
-      console.log("proteinsNames: ", proteinsNames);
+    const posThresh = Number(data.positiveThreshold);
+    const negThresh = Number(data.negativeThreshold);
+    if (
+      !Number.isFinite(posThresh) ||
+      !Number.isFinite(negThresh) ||
+      posThresh < 0 ||
+      negThresh > 0 ||
+      negThresh > posThresh
+    ) {
+      setThresholdError(
+        "Thresholds must be finite and satisfy negative <= 0 <= positive."
+      );
+      return;
+    }
 
-      // Extract vectors (single header scan)
-      const vectorsHeaders: string[] = [];
-      const vectors: [IDBValidKey, any][] = [];
-
-      for (let h = 0; h < headers.length; h++) {
-        const header = headers[h];
-        if (!header.includes(data.vectorsPrefix)) continue;
-
-        vectorsHeaders.push(header);
-        const col: number[] = new Array(proteins.length);
-
-        for (let i = 0; i < proteins.length; i++) {
-          col[i] = Number(proteins[i][h]);
+    if (threholdsNotInUse) {
+      for (const header of selectedVectors) {
+        const manual = safeGet(state.thresholds, header);
+        if (manual) {
+          if (
+            !Number.isFinite(manual.pos) ||
+            !Number.isFinite(manual.neg) ||
+            manual.pos < 0 ||
+            manual.neg > 0 ||
+            manual.neg > manual.pos
+          ) {
+            setThresholdError(
+              `Manual thresholds for '${header}' must be finite and satisfy negative <= 0 <= positive.`
+            );
+            return;
+          }
         }
-        vectors.push([header + "_data", col]);
+      }
+    }
+
+    try {
+      actions.updateIsLoading({ isLoading: true });
+      const rawProteins = (await get("json")) as any[][];
+      const headers = state.headers;
+      const chosenIdHeader = data.idHeader || initialIdHeader;
+      const idIndex = headers.indexOf(chosenIdHeader);
+
+      if (idIndex === -1 || !Array.isArray(rawProteins)) {
+        throw new Error("Invalid ID header or missing uploaded rows.");
       }
 
-      await setMany([
-        ["proteinsNames", proteinsNames],
-        ...vectors
-      ]);
+      // Validate and deduplicate rows by the selected ID column before expansion
+      const { validRows } = deduplicateByIdColumn(rawProteins, idIndex);
 
-      const thresholds = Object.keys(state.thresholds).length === 0 ? vectorsHeaders.reduce((acc, header) => ({...acc, [header]: {pos: Number(data.positiveThreshold), neg: Number(data.negativeThreshold)} as threshMap}), {}) as {[key: string]: threshMap} : state.thresholds;
+      // Expand aliases after pre-expansion normalization stats are collected
+      const proteins = normalizeProteins(validRows, idIndex);
+
+      const proteinsNames: string[] = new Array(proteins.length);
+      for (let i = 0; i < proteins.length; i++) {
+        proteinsNames[i] = String(proteins[i][idIndex]);
+      }
+
+      const normParamsMap: { [vector: string]: NormalizationParams } =
+        Object.create(null);
+      const selectedNormsMap: { [vector: string]: NormalizationMethod } =
+        Object.create(null);
+      const zeroVarianceVectors: string[] = [];
+      const vectorsToStore: [IDBValidKey, Float64Array][] = [];
+
+      for (let vi = 0; vi < selectedVectors.length; vi++) {
+        const header = selectedVectors[vi];
+        if (!isSafeKey(header)) continue;
+        const h = headers.indexOf(header);
+        if (h === -1) continue;
+
+        const method: NormalizationMethod =
+          safeGet(vectorNorms, header) ?? "none";
+        const params = computeNormalizationParamsFromColumn(
+          validRows,
+          h,
+          method
+        );
+        safeSet(normParamsMap, header, params);
+        safeSet(selectedNormsMap, header, method);
+        if (params.zeroVariance) {
+          zeroVarianceVectors.push(header);
+        }
+
+        const expandedNorm = new Float64Array(proteins.length);
+        for (let i = 0; i < proteins.length; i++) {
+          expandedNorm[i] = normalizeScalar(
+            parseNumericCell(proteins[i][h]),
+            params
+          );
+        }
+        vectorsToStore.push([header + "_data", expandedNorm]);
+      }
+
+      await setMany([["proteinsNames", proteinsNames], ...vectorsToStore]);
+
+      const thresholds: { [key: string]: threshMap } = Object.create(null);
+      for (const header of selectedVectors) {
+        if (!isSafeKey(header)) continue;
+        const manual = threholdsNotInUse
+          ? safeGet(state.thresholds, header)
+          : undefined;
+        if (manual) {
+          safeSet(thresholds, header, { ...manual });
+        } else {
+          safeSet(thresholds, header, { pos: posThresh, neg: negThresh });
+        }
+      }
 
       actions.updateFileDetails({
-        scoreThreshold: Number(data.scoreThreshold),
+        idHeader: chosenIdHeader,
+        scoreThreshold: scoreThresh,
         organism: selectedOption,
-        vectorsHeaders: vectorsHeaders,
-        thresholds: thresholds,
+        vectorsHeaders: selectedVectors,
+        thresholds,
+        normalization: selectedNormsMap,
+        normalizationParams: normParamsMap,
+        zeroVarianceVectors,
       });
 
-      actions.updateTooManyModal({tooManyModal: Object.fromEntries(vectorsHeaders.map((header) => [header, 0]))});
+      const nextTooMany: { [key: string]: number } = Object.create(null);
+      for (const header of selectedVectors) {
+        if (isSafeKey(header)) {
+          safeSet(nextTooMany, header, 0);
+        }
+      }
+      actions.updateTooManyModal({
+        tooManyModal: nextTooMany,
+      });
 
       actions.updateIsLoading({ isLoading: false });
       goNextStep();
@@ -125,7 +371,13 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
     const normalized: any[] = [];
 
     for (let i = 0; i < proteins_raw.length; i++) {
-      const expanded = expandProteinRow(proteins_raw[i], nameIndex);
+      const remaining = MAX_LINES_PER_FILE - normalized.length;
+      if (remaining <= 0) {
+        throw new Error(
+          `Expanded protein rows exceed the maximum limit of ${MAX_LINES_PER_FILE}.`
+        );
+      }
+      const expanded = expandProteinRow(proteins_raw[i], nameIndex, remaining);
       for (let j = 0; j < expanded.length; j++) {
         normalized.push(expanded[j]);
       }
@@ -134,9 +386,26 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
     return normalized;
   }
 
-  function expandProteinRow(row: any[], nameIndex: number): any[][] {
+  function expandProteinRow(
+    row: any[],
+    nameIndex: number,
+    maxAliases: number
+  ): any[][] {
     const nameCell = row[nameIndex];
     if (typeof nameCell !== "string") return [row];
+
+    let aliasCount = 1;
+    for (let k = 0; k < nameCell.length; k++) {
+      const code = nameCell.charCodeAt(k);
+      if (code === 59 || code === 44) {
+        aliasCount++;
+        if (aliasCount > maxAliases) {
+          throw new Error(
+            `Expanded protein rows exceed the maximum limit of ${MAX_LINES_PER_FILE}.`
+          );
+        }
+      }
+    }
 
     // Split aliases (; or ,)
     const aliases = nameCell.split(/[;,]/);
@@ -167,184 +436,319 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
 
     return result;
   }
-  
+
   return (
     <form
-        id={"form" + step}
-        className="file-details-form"
-        onSubmit={handleSubmit(onSubmit)}
-      >
-        <div className="field">
-          <label htmlFor="idHeader">
-            Name of the 1st column (which represents protein\gene names):
-          </label>
+      id={"form" + step}
+      className="file-details-form"
+      onSubmit={handleSubmit(onSubmit)}
+    >
+      <div className="field">
+        <label htmlFor="idHeader">
+          Identifier column (which represents protein/gene names):
+        </label>
 
+        <select
+          id="idHeader"
+          className="text-input"
+          defaultValue={initialIdHeader}
+          {...register("idHeader", {
+            validate: {
+              header: (v) => state.headers.includes(v),
+            },
+          })}
+        >
+          {state.headers.map((header) => (
+            <option key={header} value={header}>
+              {header}
+            </option>
+          ))}
+        </select>
+
+        {errors.idHeader && errors.idHeader.type === "header" && (
+          <p className="detail-error">Header don't exist in file!</p>
+        )}
+      </div>
+
+      <div className="field" style={{ height: "auto" }}>
+        <label htmlFor="prefixFilter">
+          Vector columns &amp; normalization (optional prefix filter):
+        </label>
+
+        <div
+          style={{
+            display: "flex",
+            gap: "8px",
+            alignItems: "center",
+            marginTop: "4px",
+            flexWrap: "wrap",
+          }}
+        >
           <input
-            id="idHeader"
-            type="string"
+            id="prefixFilter"
+            type="text"
+            value={prefixFilter}
+            onChange={(e) => setPrefixFilter(e.target.value)}
+            placeholder="Optional prefix (e.g. G)"
             className="text-input"
-            defaultValue={state.idHeader}
-            required
-            {...register("idHeader", {
-              validate: { header: (v) => {
-                return state.headers.includes(v)
-              } },
-            })}
+            style={{ flex: 1, minWidth: "140px", height: "38px" }}
           />
-
-          {errors.idHeader && errors.idHeader.type === "header" && (
-            <p className="detail-error">Header don't exist in file!</p>
-          )}
+          <button
+            type="button"
+            className="btn btn--outline btn--small"
+            style={{ width: "auto", padding: "0 10px", margin: 0, height: "38px" }}
+            onClick={applyPrefixFilter}
+          >
+            Apply Prefix
+          </button>
+          <button
+            type="button"
+            className="btn btn--outline btn--small"
+            style={{ width: "auto", padding: "0 10px", margin: 0, height: "38px" }}
+            onClick={selectAllVectors}
+          >
+            Select All
+          </button>
+          <button
+            type="button"
+            className="btn btn--outline btn--small"
+            style={{ width: "auto", padding: "0 10px", margin: 0, height: "38px" }}
+            onClick={clearSelectedVectors}
+          >
+            Clear
+          </button>
         </div>
 
-        <div className="field">
-          <label htmlFor="vectorsPrefix">Prefix of numerical columns:</label>
-
-          <input
-            id="vectorsPrefix"
-            type="string"
-            defaultValue={state.vectorsPrefix}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            marginTop: "6px",
+          }}
+        >
+          <label htmlFor="globalNormSelect" style={{ margin: 0 }}>
+            Set Normalization for Selected:
+          </label>
+          <select
+            id="globalNormSelect"
+            value={globalNorm}
+            onChange={(e) =>
+              handleGlobalNormChange(e.target.value as NormalizationMethod)
+            }
             className="text-input"
-            required
-            {...register("vectorsPrefix", {
-              validate: {
-                header: (v) =>{
-                  return state.headers.some((res: string) => res.startsWith(v))
+            style={{ width: "auto", height: "34px", marginTop: 0 }}
+          >
+            <option value="none">None (raw)</option>
+            <option value="minmax">Signed Min-Max ([-1, 1])</option>
+            <option value="zscore">Z-Score</option>
+          </select>
+        </div>
+
+        <div
+          style={{
+            maxHeight: "140px",
+            overflowY: "auto",
+            border: "1px solid #cbd5e1",
+            borderRadius: "5px",
+            padding: "6px 10px",
+            marginTop: "6px",
+            background: "#fff",
+          }}
+        >
+          {availableVectors.map((header) => {
+            const isChecked = selectedVectors.includes(header);
+            return (
+              <div
+                key={header}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "3px 0",
+                }}
+              >
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    textTransform: "none",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleVector(header)}
+                  />
+                  <span>{header}</span>
+                </label>
+                <select
+                  aria-label={`Normalization for ${header}`}
+                  value={safeGet(vectorNorms, header) ?? "none"}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value as NormalizationMethod;
+                    setVectorNorms((prev) => {
+                      const next: { [vector: string]: NormalizationMethod } =
+                        Object.create(null);
+                      for (const k of Object.keys(prev)) {
+                        if (isSafeKey(k)) {
+                          safeSet(next, k, prev[k]);
+                        }
+                      }
+                      safeSet(next, header, nextMethod);
+                      return next;
+                    });
+                  }}
+                  style={{ padding: "2px 6px", borderRadius: "4px" }}
+                >
+                  <option value="none">None</option>
+                  <option value="minmax">Min-Max</option>
+                  <option value="zscore">Z-Score</option>
+                </select>
+              </div>
+            );
+          })}
+        </div>
+
+        {vectorError && <p className="detail-error">{vectorError}</p>}
+      </div>
+
+      {/* can't validate here */}
+      <div className="field">
+        <label htmlFor="scoreThreshold">
+          INTERACTION “STRING“ SCORE THRESHOLD:
+        </label>
+
+        <input
+          id="scoreThreshold"
+          type="number"
+          step="any"
+          className="text-input"
+          min={0}
+          max={1}
+          defaultValue={state.scoreThreshold}
+          required
+          {...register("scoreThreshold")}
+        />
+      </div>
+
+      <div className="thresholds-container">
+        <div className="row-fields">
+          <div className="field">
+            <label htmlFor="positiveThreshold">Positive Threshold:</label>
+
+            <input
+              id="positiveThreshold"
+              type="number"
+              step="any"
+              className="text-input"
+              min={0}
+              defaultValue={defaultThresholds.pos}
+              required
+              {...register("positiveThreshold", {
+                onChange: () => {
+                  setThreholdsNotInUse(false);
+                  actions.updateThresholds({ thresholds: {} });
                 },
-              },
-            })}
-          />
-
-          {errors.vectorsPrefix && errors.vectorsPrefix.type === "header" && (
-            <p className="detail-error">Header don't exist in file!</p>
-          )}
-        </div>
-
-        {/* can't validate here */}
-        <div className="field">
-          <label htmlFor="scoreThreshold">
-            INTERACTION “STRING“ SCORE THRESHOLD:
-          </label>
-
-          <input
-            id="scoreThreshold"
-            type="number"
-            step="any"
-            className="text-input"
-            min={0}
-            max={1}
-            defaultValue={state.scoreThreshold}
-            required
-            {...register("scoreThreshold")}
-          />
-        </div>
-
-        <div className="thresholds-container">
-          <div className="row-fields">
-            <div className="field">
-              <label htmlFor="positiveThreshold">Positive Threshold:</label>
-
-              <input
-                id="positiveThreshold"
-                type="number"
-                step="any"
-                className="text-input"
-                min={0}
-                max={1}
-                defaultValue={defaultThresholds.pos}
-                required
-                {...register("positiveThreshold", {
-                  onChange: (e) => {
-                    setThreholdsNotInUse(false);
-                    actions.updateThresholds({thresholds: {}});
-                  },
-                })}
+              })}
             />
 
-            {errors.positiveThreshold && errors.positiveThreshold.type === "json" && (
-              <p className="detail-error">Minimum one positive node</p>
-            )}
-            </div>
+            {errors.positiveThreshold &&
+              errors.positiveThreshold.type === "json" && (
+                <p className="detail-error">Minimum one positive node</p>
+              )}
+          </div>
 
-            <div className="field">
-              <label htmlFor="negativeThreshold">Negative Threshold:</label>
+          <div className="field">
+            <label htmlFor="negativeThreshold">Negative Threshold:</label>
 
-              <input
-                id="negativeThreshold"
-                type="number"
-                step="any"
-                className="text-input"
-                min={-1}
-                max={0}
-                defaultValue={defaultThresholds.neg}
-                required
-                {...register("negativeThreshold", {
-                  onChange: (e) => {
-                    setThreholdsNotInUse(false);
-                    actions.updateThresholds({thresholds: {}});
-                  },
-                })}
-              />
-      
-              {errors.negativeThreshold && errors.negativeThreshold.type === "json" && (
+            <input
+              id="negativeThreshold"
+              type="number"
+              step="any"
+              className="text-input"
+              max={0}
+              defaultValue={defaultThresholds.neg}
+              required
+              {...register("negativeThreshold", {
+                onChange: () => {
+                  setThreholdsNotInUse(false);
+                  actions.updateThresholds({ thresholds: {} });
+                },
+              })}
+            />
+
+            {errors.negativeThreshold &&
+              errors.negativeThreshold.type === "json" && (
                 <p className="detail-error">Minimum one negative node</p>
               )}
-            </div>
-
-            <div className="button-container">
-              <button type="button" className="btn btn--primary btn--medium" onClick={() => openModal()}>Manual Thresholds</button>
-            </div>
           </div>
-          {threholdsNotInUse && (
-            <div className="Notice">
-              <p>
-                * Manual Thresholds are used
-              </p>
-            </div>
-          )}
-        </div>
 
-        {/* no need to validate here */}
-        <div className="field">
-          <label htmlFor="organism-select">Organism:</label>
-          {state.isLoading ? (
-            <ClipLoader size={40} color="#217BF4" />
-          ) : (
-            <WindowedSelect
-              className="select"
-              value={selectedOption}
-              onChange={(option) => {
-                setSelectedOption(option as OptionType);
-              }}
-              windowThreshold={20}
-              maxMenuHeight={140}
-              options={organism.organisms}
-              styles={{
-                option: (base) => ({
-                  ...base,
-                  fontSize: "15px",
-                }),
-                control: (base) => ({
-                  ...base,
-                  fontSize: "15px",
-                  hight: "50px",
-                }),
-              }}
-              id="organism-select"
-            />
-          )}
+          <div className="button-container">
+            <button
+              type="button"
+              className="btn btn--primary btn--medium"
+              onClick={() => openModal()}
+            >
+              Manual Thresholds
+            </button>
+          </div>
         </div>
+        {thresholdError && <p className="detail-error">{thresholdError}</p>}
+        {threholdsNotInUse && (
+          <div className="Notice">
+            <p>* Manual Thresholds are used</p>
+          </div>
+        )}
+      </div>
 
-        {isModalOpen && <ThresholdsModal 
+      {/* no need to validate here */}
+      <div className="field">
+        <label htmlFor="organism-select">Organism:</label>
+        {state.isLoading ? (
+          <ClipLoader size={40} color="#217BF4" />
+        ) : (
+          <WindowedSelect
+            className="select"
+            value={selectedOption}
+            onChange={(option) => {
+              setSelectedOption(option as OptionType);
+            }}
+            windowThreshold={20}
+            maxMenuHeight={140}
+            options={organism.organisms}
+            styles={{
+              option: (base) => ({
+                ...base,
+                fontSize: "15px",
+              }),
+              control: (base) => ({
+                ...base,
+                fontSize: "15px",
+                hight: "50px",
+              }),
+            }}
+            id="organism-select"
+          />
+        )}
+      </div>
+
+      {isModalOpen && (
+        <ThresholdsModal
           isOpen={isModalOpen}
           onClose={closeModal}
           onConfirm={collectThresholds}
-          length={state.headers.length - 1}
-          headers={state.headers.slice(1)}
-          defaultValues={{pos: Number(watch("positiveThreshold")), neg: Number(watch("negativeThreshold"))}}
-        />}
-      </form>
+          length={selectedVectors.length}
+          headers={selectedVectors}
+          defaultValues={{
+            pos: Number(watch("positiveThreshold")),
+            neg: Number(watch("negativeThreshold")),
+          }}
+        />
+      )}
+    </form>
   );
-
 };
 export default FileDetailsStep;

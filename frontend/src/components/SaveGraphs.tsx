@@ -118,7 +118,16 @@ const SaveGraphs = forwardRef((props, ref) => {
     function kickOffBuild() {
         console.log("kickOffBuild");
         const vector = state.vectorsHeaders[graphIdxRef.current];
-        getGraphOfVector(vector, state.thresholds[vector], state.scoreThreshold, state.tooManyModal[vector] < 0, handleData, handleError).then((res) => {
+        getGraphOfVector(
+            vector,
+            state.thresholds[vector],
+            state.scoreThreshold,
+            state.tooManyModal[vector] < 0,
+            handleData,
+            handleError,
+            state.normalization?.[vector] ?? "none",
+            state.normalizationParams?.[vector]
+        ).then((res) => {
             if (typeof res === "number") {
                 console.log("too many modal: " + res);
                 console.log(vector);

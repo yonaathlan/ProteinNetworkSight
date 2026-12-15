@@ -112,7 +112,7 @@ CyLayout.prototype.getSpacingFactors = function getSpacingFactors(this: CyLayout
         let maxNodeSize = 0;
         for (let i = 0; i < cluster.allNodesSorted.length; i++) {
             let node = cluster.allNodesSorted[i];
-            let nodeSize = node.data("size");
+            let nodeSize = Number(node.data("size")) || 24;
             if (nodeSize > maxNodeSize) {
                 maxNodeSize = nodeSize;
             }

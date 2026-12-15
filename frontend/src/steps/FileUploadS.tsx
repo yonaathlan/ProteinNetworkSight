@@ -2,14 +2,16 @@ import { useStateMachine } from "little-state-machine";
 import { FC, FormEvent, useEffect, useState } from "react";
 import { read, utils } from "xlsx";
 import { IStepProps } from "../@types/props";
-import { updateFileUpload, updateFileName, updateIsLoading, updatestringNames, updateNamesMap, updateThresholds, updateFileDetails, updateSavedFileUpload } from "../common/UpdateActions";
+import { updateFileUpload, updateFileName, updateIsLoading, updatestringNames, updateNamesMap, updateThresholds, updateSavedFileUpload } from "../common/UpdateActions";
 import { clearAction } from "../common/ClearAction";
 import "../styles/FileUpload.css";
 import { getExampleFile } from "../common/ExampleFileAction";
 import { set, setMany, clear } from "idb-keyval";
-import { INamesStringMap, threshMap } from "../@types/global";
+import { INamesStringMap, NormalizationMethod, NormalizationParams, threshMap } from "../@types/global";
+import { deduplicateByIdColumn, filterEmptyRows, parseDelimitedText } from "../common/ingestion";
+import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
 
-import { defaultThresholds, MAX_LINES_PER_FILE, NO_STRING_ID, NO_STRING_NAME, SAVED_NAMES_COLUMN_TITLE, SAVED_NEG_THRESHOLD_TITLE, SAVED_NUMERIC_COLUMN_PREFIX_TITLE, SAVED_ORGANISM_TITLE, SAVED_POS_THRESHOLD_TITLE, SAVED_STRING_ID_TITLE, SAVED_STRING_NAME_TITLE, SAVED_STRING_SCORE_THRESHOLD_TITLE } from "../Constants";
+import { defaultThresholds, MAX_FILE_SIZE_BYTES, MAX_LINES_PER_FILE, NO_STRING_ID, NO_STRING_NAME, SAVED_NAMES_COLUMN_TITLE, SAVED_NEG_THRESHOLD_TITLE, SAVED_NUMERIC_COLUMN_PREFIX_TITLE, SAVED_ORGANISM_TITLE, SAVED_POS_THRESHOLD_TITLE, SAVED_STRING_ID_TITLE, SAVED_STRING_NAME_TITLE, SAVED_STRING_SCORE_THRESHOLD_TITLE } from "../Constants";
 import { OptionType } from "../@types/json";
 
 const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
@@ -89,6 +91,13 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
       return;
     }
 
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      setHasError(
+        `File exceeds maximum size of ${Math.round(MAX_FILE_SIZE_BYTES / (1024 * 1024))} MB.`
+      );
+      return;
+    }
+
     const reader = new FileReader();
     reader.onerror = () => setHasError("Error reading file.");
 
@@ -121,72 +130,84 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
   };
 
   const processXLSXFile = async (data: ArrayBuffer) => {
-    const workbook = read(new Uint8Array(data), { type: "array" });
+    const workbook = read(new Uint8Array(data), { type: "array", dense: true });
     const sheetName = workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
     const fileData = utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
 
-    const threholdsSheetName = workbook.SheetNames[1];
-    const thresholdsWorksheet = workbook.Sheets[threholdsSheetName];
-    const thresholdsFileData = utils.sheet_to_json(thresholdsWorksheet, { header: 1 }) as any[][];
+    const rawFirstRow = Array.isArray(fileData[0])
+      ? fileData[0].map((h) => (h === undefined || h === null ? "" : String(h).trim()))
+      : [];
+    const isSavedWorkbook =
+      workbook.SheetNames.length >= 3 &&
+      rawFirstRow.includes(SAVED_STRING_NAME_TITLE) &&
+      rawFirstRow.includes(SAVED_STRING_ID_TITLE);
 
-    const metaDataSheetName = workbook.SheetNames[2];
-    const metaDataWorksheet = workbook.Sheets[metaDataSheetName];
-    const metaDataFileData = utils.sheet_to_json(metaDataWorksheet, { header: 1 }) as any[][];
+    if (!(await processParsedData(fileData))) return false;
 
-    if (!await processParsedData(fileData)) return false;
-    processMetaDataData(metaDataFileData, thresholdsFileData);
+    if (isSavedWorkbook) {
+      const thresholdsSheetName = workbook.SheetNames[1];
+      const thresholdsWorksheet = workbook.Sheets[thresholdsSheetName];
+      const thresholdsFileData = utils.sheet_to_json(thresholdsWorksheet, { header: 1 }) as any[][];
+
+      const metaDataSheetName = workbook.SheetNames[2];
+      const metaDataWorksheet = workbook.Sheets[metaDataSheetName];
+      const metaDataFileData = utils.sheet_to_json(metaDataWorksheet, { header: 1 }) as any[][];
+
+      if (!processMetaDataData(metaDataFileData, thresholdsFileData)) {
+        setHasError("Invalid metadata or threshold values in saved workbook.");
+        return false;
+      }
+    }
     return true;
   };
 
   const processCSVFile = async (data: string) => {
-    const fileData = data.split("\n").map(row => row.split(","));
-    return await processParsedData(fileData)? true : false;
+    const fileData = parseDelimitedText(data, ",", MAX_LINES_PER_FILE + 2);
+    return (await processParsedData(fileData)) ? true : false;
   };
 
   const processTSVFile = async (data: string) => {
-    const fileData = data.split("\n").map(row => row.split("\t"));
-    return await processParsedData(fileData)? true : false;
+    const fileData = parseDelimitedText(data, "\t", MAX_LINES_PER_FILE + 2);
+    return (await processParsedData(fileData)) ? true : false;
   };
 
   const processParsedData = async (fileData: any[][]) => {
-    const { filtered_data, num_invalid, num_duplicates} = filterInvalidAndDuplicatData(fileData);
-    fileData = filtered_data;
-    
-    console.log("length check");
-    console.log(fileData.length);
-    if (fileData.length > MAX_LINES_PER_FILE) {
+    const { headers, rows } = filterEmptyRows(fileData);
+
+    if (rows.length > MAX_LINES_PER_FILE) {
       setHasError(`File exceeds ${MAX_LINES_PER_FILE} rows. Please split it.`);
       return false;
     }
 
-    console.log("header check");
-    const headers = fileData.shift() as string[];
     if (!headers || headers.length < 2) {
       setHasError("Invalid file structure: must have at least two columns.");
       return false;
     }
 
-    console.log("warning check");
-    if (num_duplicates > 0 || num_invalid > 0) {
-      let warning_string = "";
-      if (num_invalid > 0){
-        warning_string += `File contains ${num_invalid} invalid rows. these rows will not be used.\n`
-      }
-      if (num_duplicates > 0){
-        warning_string += `File contains ${num_duplicates} duplicate entries. Only the first occurrence will be used.\n`
-      }
-      warning_string += "click next again to continue.";
-      if (!hasWarning){
-        setHasWarning(warning_string);
-        return false;
-      }
-    }
-
     if (headers.includes(SAVED_STRING_NAME_TITLE) && headers.includes(SAVED_STRING_ID_TITLE)) {
-      await processSavedFile(fileData, headers);
+      const idColIndex = Math.max(
+        0,
+        headers.findIndex((h) => h !== SAVED_STRING_NAME_TITLE && h !== SAVED_STRING_ID_TITLE)
+      );
+      const { validRows, numInvalid, numDuplicates } = deduplicateByIdColumn(rows, idColIndex);
+      if (numDuplicates > 0 || numInvalid > 0) {
+        let warning_string = "";
+        if (numInvalid > 0) {
+          warning_string += `File contains ${numInvalid} invalid rows. these rows will not be used.\n`;
+        }
+        if (numDuplicates > 0) {
+          warning_string += `File contains ${numDuplicates} duplicate entries. Only the first occurrence will be used.\n`;
+        }
+        warning_string += "click next again to continue.";
+        if (!hasWarning) {
+          setHasWarning(warning_string);
+          return false;
+        }
+      }
+      await processSavedFile(validRows, headers);
     } else {
-      await uploadFileData(fileData, headers);
+      await uploadFileData(rows, headers);
     }
     return true;
   };
@@ -205,35 +226,95 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
           organism = {label: row[1], value: Number(row[2])};
         }
         if (row[0] == SAVED_NUMERIC_COLUMN_PREFIX_TITLE){
-          numericalColumnPrefix = row[1];
+          numericalColumnPrefix = row[1] ?? "";
         }
         if (row[0] == SAVED_NAMES_COLUMN_TITLE){
           namesColumn = row[1];
         }
       })    
       
-      const headerRow = thresholdsFileData[0].filter((header) => header !== namesColumn && String(header).startsWith(numericalColumnPrefix));
+      if (!Number.isFinite(scoreThrehold) || scoreThrehold < 0 || scoreThrehold > 1) {
+        throw new Error("Invalid STRING score threshold in metadata.");
+      }
+      if (!Array.isArray(thresholdsFileData) || !Array.isArray(thresholdsFileData[0])) {
+        throw new Error("Missing thresholds sheet header.");
+      }
+
+      const headerRow = thresholdsFileData[0]
+        .slice(1)
+        .map((header) => String(header))
+        .filter(
+          (header) =>
+            isSafeKey(header) &&
+            header !== namesColumn &&
+            (!numericalColumnPrefix || header.startsWith(numericalColumnPrefix))
+        );
       if (headerRow.length === 0){
         throw new Error("No numerical columns found.");
       }
-      const thresholds: { [key: string]: threshMap } = Object.fromEntries(
-        headerRow.map((header: any) => [header, {...defaultThresholds}])
-      );
-      console.log(thresholds);
+      const thresholds: { [key: string]: threshMap } = Object.create(null);
+      for (const header of headerRow) {
+        safeSet(thresholds, header, { ...defaultThresholds });
+      }
       thresholdsFileData.forEach(row => {
         if (row[0] === SAVED_POS_THRESHOLD_TITLE){
           for (let i = 0; i < headerRow.length; i++){
-            thresholds[headerRow[i]].pos = Number(row[row.indexOf(headerRow[i])]);
+            const colIdx = thresholdsFileData[0].indexOf(headerRow[i]);
+            if (colIdx !== -1) {
+              const posVal = Number(row[colIdx]);
+              if (!Number.isFinite(posVal) || posVal < 0) {
+                throw new Error(`Invalid positive threshold for '${headerRow[i]}'.`);
+              }
+              const entry = safeGet(thresholds, headerRow[i]);
+              if (entry) entry.pos = posVal;
+            }
           }
         }
         if (row[0] === SAVED_NEG_THRESHOLD_TITLE){
           for (let i = 0; i < headerRow.length; i++){
-            thresholds[headerRow[i]].neg = Number(row[row.indexOf(headerRow[i])]);
+            const colIdx = thresholdsFileData[0].indexOf(headerRow[i]);
+            if (colIdx !== -1) {
+              const negVal = Number(row[colIdx]);
+              if (!Number.isFinite(negVal) || negVal > 0) {
+                throw new Error(`Invalid negative threshold for '${headerRow[i]}'.`);
+              }
+              const entry = safeGet(thresholds, headerRow[i]);
+              if (entry) entry.neg = negVal;
+            }
           }
         }
       });
 
-      actions.updateSavedFileUpload({scoreThreshold: scoreThrehold, organism: organism, vectorsHeaders: headerRow, thresholds: thresholds, idHeader: namesColumn, vectorsPrefix: numericalColumnPrefix});
+      for (const header of headerRow) {
+        const entry = safeGet(thresholds, header);
+        if (!entry || !Number.isFinite(entry.pos) || !Number.isFinite(entry.neg) || entry.neg > entry.pos) {
+          throw new Error(`Invalid threshold range for '${header}'.`);
+        }
+      }
+
+      const normalization: { [key: string]: NormalizationMethod } = Object.create(null);
+      const normalizationParams: { [key: string]: NormalizationParams } = Object.create(null);
+      for (const header of headerRow) {
+        safeSet(normalization, header, "none" as NormalizationMethod);
+        safeSet(normalizationParams, header, {
+          method: "none" as NormalizationMethod,
+          maxAbs: 1,
+          mean: 0,
+          std: 1,
+          zeroVariance: false,
+        });
+      }
+
+      actions.updateSavedFileUpload({
+        scoreThreshold: scoreThrehold,
+        organism: organism,
+        vectorsHeaders: headerRow,
+        thresholds: thresholds,
+        idHeader: namesColumn,
+        vectorsPrefix: numericalColumnPrefix,
+        normalization,
+        normalizationParams,
+      });
       return true;
     }
     catch(e){
@@ -242,51 +323,36 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
     }
   }
 
-  function filterInvalidAndDuplicatData(data: any[][]): { filtered_data: any[][], num_invalid: number, num_duplicates: number } {
-    const seen = new Set<string>();
-    let num_invalid = 0;
-    let num_duplicates = 0;
-
-    const filtered_data = data.filter(row => {
-      const key = row[0];
-      if (key === undefined || key === null || key === "" || typeof key !== 'string') {
-        num_invalid++;
-        return false;
-      };
-      if (seen.has(key)) {
-        console.log("Duplicate key: " + key);
-        num_duplicates++;
-        return false;
-      }
-      seen.add(key);
-      return true;
-    })
-
-    console.log("num duplicates: " + num_duplicates);
-    console.log("num invalid: " + num_invalid);
-
-    return { filtered_data, num_invalid, num_duplicates };
-  }
-
   const processSavedFile = async (fileData: any[][], headers: string[]) => {
     console.log("loading saved file");
-    const namesStringMap: INamesStringMap = {};
-    
-    fileData.forEach(row => {
-      if (row[1]) {
-        namesStringMap[row[0]] = { stringId: row[2], stringName: row[1] };
-      } else {
-        namesStringMap[row[0]] = { stringId: NO_STRING_ID, stringName: NO_STRING_NAME };
+    const namesStringMap: INamesStringMap = Object.create(null);
+    const stringNameIdx = headers.indexOf(SAVED_STRING_NAME_TITLE);
+    const stringIdIdx = headers.indexOf(SAVED_STRING_ID_TITLE);
+    const idColIdx = Math.max(
+      0,
+      headers.findIndex((h) => h !== SAVED_STRING_NAME_TITLE && h !== SAVED_STRING_ID_TITLE)
+    );
+
+    const cleanedRows = fileData.map((row) => {
+      const orgKey = String(row[idColIdx]).trim();
+      const sName = stringNameIdx !== -1 ? row[stringNameIdx] : undefined;
+      const sId = stringIdIdx !== -1 ? row[stringIdIdx] : undefined;
+      if (isSafeKey(orgKey)) {
+        if (sName) {
+          safeSet(namesStringMap, orgKey, { stringId: Number(sId), stringName: String(sName) });
+        } else {
+          safeSet(namesStringMap, orgKey, { stringId: NO_STRING_ID, stringName: NO_STRING_NAME });
+        }
       }
-      row.splice(1, 2);
+      return row.filter((_, colIdx) => colIdx !== stringNameIdx && colIdx !== stringIdIdx);
     });
 
-    headers = headers.filter(h => h !== SAVED_STRING_ID_TITLE && h !== SAVED_STRING_NAME_TITLE);
-    actions.updateFileUpload({headers: headers});
+    const filteredHeaders = headers.filter((h) => h !== SAVED_STRING_ID_TITLE && h !== SAVED_STRING_NAME_TITLE);
+    actions.updateFileUpload({ headers: filteredHeaders });
     await setMany([
-      ["json", fileData],
+      ["json", cleanedRows],
       ["namesStringMap", namesStringMap]
-    ])
+    ]);
   };
 
   const uploadFileData = async (fileData: any[][], headers: string[]) => {

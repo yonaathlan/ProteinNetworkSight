@@ -1,3 +1,4 @@
+import math
 from src.common.configuration import connection
 from dataclasses import dataclass
 from collections import defaultdict
@@ -28,7 +29,17 @@ class Link:
 
 @dataclass
 class Node:
-    def __init__(self, original_name, string_name, color, size) -> None:
+    def __init__(
+        self,
+        original_name,
+        string_name,
+        color,
+        size,
+        vectorValues=None,
+        activeVectors=None,
+        overlapCount=None,
+        signConsensus=None,
+    ) -> None:
         self.id = original_name
         self.string_name = string_name
         self.info = INFO_NOT_FOUND
@@ -37,51 +48,255 @@ class Node:
         self.drug = []
         self.links = []
         self.linksWeights = 0
+        if vectorValues is not None:
+            self.vectorValues = vectorValues
+        if activeVectors is not None:
+            self.activeVectors = activeVectors
+        if overlapCount is not None:
+            self.overlapCount = overlapCount
+        if signConsensus is not None:
+            self.signConsensus = signConsensus
 
     def __repr__(self):
         return "{}-{}-{}\n".format(self.id, self.string_name, self.size)
     
 
+# ======= validation helpers =========
+def _parse_finite_float(val, field_name: str) -> float:
+    if val is None or isinstance(val, bool):
+        raise ValueError(f"{field_name} must be a finite number")
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field_name} must be a valid number") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{field_name} must be finite")
+    return num
+
+
+def _parse_score_thresh(val) -> float:
+    num = _parse_finite_float(val, "score_thresh")
+    if num < 0.0 or num > 1.0:
+        raise ValueError("score_thresh must be between 0.0 and 1.0")
+    return num
+
+
+def _parse_protein_id(internal_id) -> int:
+    if internal_id is None or isinstance(internal_id, (bool, float)):
+        raise ValueError("Invalid protein id")
+    try:
+        parsed_id = int(internal_id)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid protein id") from exc
+    if parsed_id < 1 or parsed_id > 2147483647:
+        raise ValueError("Invalid protein id")
+    return parsed_id
+
+
+def _validate_protein_lists(original_names, internal_ids, string_names) -> None:
+    if (
+        not isinstance(original_names, list)
+        or not isinstance(internal_ids, list)
+        or not isinstance(string_names, list)
+        or not (len(original_names) == len(internal_ids) == len(string_names))
+    ):
+        raise ValueError("proteins, ids, and string_names must be lists of identical length")
+    if not all(isinstance(p, str) for p in original_names) or not all(isinstance(s, str) for s in string_names):
+        raise ValueError("proteins and string_names elements must be strings")
+
+
+def validate_superpose_vectors(
+    selected_vectors: list[str],
+    vectors: dict[str, dict],
+    raw_values: dict[str, dict] | None = None,
+) -> list[tuple[str, dict, float, float]]:
+    if not isinstance(selected_vectors, list) or len(selected_vectors) == 0:
+        raise ValueError("selected_vectors must be a non-empty list")
+    if not isinstance(vectors, dict):
+        raise ValueError("vectors must be an object")
+    if raw_values is not None and not isinstance(raw_values, dict):
+        raise ValueError("raw_values must be an object")
+
+    ordered_vectors = list(dict.fromkeys(selected_vectors))
+    validated: list[tuple[str, dict, float, float]] = []
+
+    for vec in ordered_vectors:
+        if not isinstance(vec, str) or not vec or vec not in vectors or not isinstance(vectors[vec], dict):
+            raise ValueError(f"Missing or invalid vector config for '{vec}'")
+        vec_cfg = vectors[vec]
+        values_map = vec_cfg.get("values_map")
+        if not isinstance(values_map, dict):
+            raise ValueError(f"Vector '{vec}' must define values_map as an object")
+        if "thresh_pos" not in vec_cfg or "thresh_neg" not in vec_cfg:
+            raise ValueError(f"Vector '{vec}' must define thresh_pos and thresh_neg")
+        thresh_pos = _parse_finite_float(vec_cfg["thresh_pos"], f"{vec}.thresh_pos")
+        thresh_neg = _parse_finite_float(vec_cfg["thresh_neg"], f"{vec}.thresh_neg")
+        if thresh_pos < 0 or thresh_neg > 0:
+            raise ValueError(f"Vector '{vec}' must satisfy thresh_pos >= 0 and thresh_neg <= 0")
+        if raw_values is not None and vec in raw_values and raw_values[vec] is not None:
+            if not isinstance(raw_values[vec], dict):
+                raise ValueError(f"raw_values['{vec}'] must be an object")
+        validated.append((vec, values_map, thresh_pos, thresh_neg))
+
+    return validated
+
+
 # ======= data cleaning functions =========
 def clean_data(original_names, internal_ids, string_names, values_map, thresh_pos, thresh_neg):
-    clean_ids = []
+    _validate_protein_lists(original_names, internal_ids, string_names)
+    if not isinstance(values_map, dict):
+        raise ValueError("values_map must be an object")
+
     ids_to_nodes = defaultdict(list)
+    seen_pairs: set[tuple[str, int]] = set()
+
+    parsed_pos = _parse_finite_float(thresh_pos, "thresh_pos")
+    parsed_neg = _parse_finite_float(thresh_neg, "thresh_neg")
+    if parsed_pos < 0 or parsed_neg > 0:
+        raise ValueError("thresh_pos must be >= 0 and thresh_neg must be <= 0")
 
     for OriginalName, internal_id, string_name in zip(original_names, internal_ids, string_names):
-        if not isIdOk(internal_id):
+        parsed_id = _parse_protein_id(internal_id)
+        pair = (OriginalName, parsed_id)
+        if pair in seen_pairs:
             continue
-        value = float(values_map[OriginalName])
-        if not isValueOk(value, thresh_pos, thresh_neg):
+        seen_pairs.add(pair)
+
+        raw_entry = values_map.get(OriginalName)
+        if raw_entry is None:
+            continue
+        if isinstance(raw_entry, bool):
+            raise ValueError(f"Invalid numeric value for '{OriginalName}'")
+        try:
+            value = float(raw_entry)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid numeric value for '{OriginalName}'") from exc
+        if not math.isfinite(value):
+            continue
+        if not isValueOk(value, parsed_pos, parsed_neg):
             continue
 
         color = get_color(value)
         size = get_size(value)
 
-        clean_ids.append(internal_id)
-        ids_to_nodes[internal_id].append(Node(OriginalName, string_name, color, size))
+        ids_to_nodes[parsed_id].append(Node(OriginalName, string_name, color, size))
 
+    clean_ids = list(ids_to_nodes.keys())
     return clean_ids, ids_to_nodes
+
+
+def clean_superposed_data(
+    original_names: list[str],
+    internal_ids: list[int],
+    string_names: list[str],
+    selected_vectors: list[str],
+    vectors: dict[str, dict],
+    raw_values: dict[str, dict] | None = None,
+) -> tuple[list[int], dict[int, list[Node]]]:
+    _validate_protein_lists(original_names, internal_ids, string_names)
+    validated_vectors = validate_superpose_vectors(selected_vectors, vectors, raw_values)
+
+    ids_to_nodes: dict[int, list[Node]] = defaultdict(list)
+    seen_proteins: set[str] = set()
+
+    for OriginalName, internal_id, string_name in zip(original_names, internal_ids, string_names):
+        parsed_id = _parse_protein_id(internal_id)
+        if OriginalName in seen_proteins:
+            continue
+        seen_proteins.add(OriginalName)
+
+        vector_values: dict[str, dict] = {}
+        active_vectors: list[str] = []
+
+        for vec, values_map, thresh_pos, thresh_neg in validated_vectors:
+            if OriginalName not in values_map:
+                continue
+            raw_entry = values_map[OriginalName]
+            if raw_entry is None:
+                continue
+            if isinstance(raw_entry, bool):
+                raise ValueError(f"Invalid numeric value for '{OriginalName}' in vector '{vec}'")
+            try:
+                val = float(raw_entry)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"Invalid numeric value for '{OriginalName}' in vector '{vec}'") from exc
+            if not math.isfinite(val):
+                continue
+            if not isValueOk(val, thresh_pos, thresh_neg):
+                continue
+
+            raw_num = val
+            if raw_values is not None:
+                vec_raw_map = raw_values.get(vec)
+                if vec_raw_map is not None and OriginalName in vec_raw_map:
+                    raw_val = vec_raw_map[OriginalName]
+                    if raw_val is not None:
+                        if isinstance(raw_val, bool):
+                            raise ValueError(f"Invalid raw value for '{OriginalName}' in vector '{vec}'")
+                        try:
+                            parsed_raw = float(raw_val)
+                        except (TypeError, ValueError, OverflowError) as exc:
+                            raise ValueError(f"Invalid raw value for '{OriginalName}' in vector '{vec}'") from exc
+                        if math.isfinite(parsed_raw):
+                            raw_num = parsed_raw
+
+            sign = 1 if val > 0 else (-1 if val < 0 else 0)
+            vector_values[vec] = {"value": val, "rawValue": raw_num, "sign": sign}
+            active_vectors.append(vec)
+
+        if not active_vectors:
+            continue
+
+        overlap_count = len(active_vectors)
+        signs = {entry["sign"] for entry in vector_values.values() if entry["sign"] != 0}
+        if signs == {1}:
+            sign_consensus = "positive"
+            fallback_color = BLUE
+        elif signs == {-1}:
+            sign_consensus = "negative"
+            fallback_color = RED
+        else:
+            sign_consensus = "mixed"
+            fallback_color = "#f9931f"
+
+        agg_size = max(abs(entry["value"]) for entry in vector_values.values())
+        node = Node(
+            OriginalName,
+            string_name,
+            fallback_color,
+            agg_size,
+            vectorValues=vector_values,
+            activeVectors=active_vectors,
+            overlapCount=overlap_count,
+            signConsensus=sign_consensus,
+        )
+        ids_to_nodes[parsed_id].append(node)
+
+    clean_ids = list(ids_to_nodes.keys())
+    return clean_ids, ids_to_nodes
+
 
 # ======== making nodes functions =========
 def isValueOk(value, thresh_pos, thresh_neg):
-    thresh_pos = float(thresh_pos)
-    thresh_neg = float(thresh_neg)
+    thresh_pos = _parse_finite_float(thresh_pos, "thresh_pos")
+    thresh_neg = _parse_finite_float(thresh_neg, "thresh_neg")
+    val = _parse_finite_float(value, "value")
 
-    if value < 0:
-        isOk = value < thresh_neg
+    if val < 0:
+        isOk = val < thresh_neg
     else:
-        isOk = value > thresh_pos
+        isOk = val > thresh_pos
     return isOk
 
 
 def isIdOk(value: str):
-    return int(value) != 0
+    return _parse_protein_id(value) > 0
 
 def get_color(value):
     return BLUE if value > 0 else RED
 
 def get_size(value):
-    return round(value, 2)
+    return float(value)
 
 def add_info_optimized(con: connection, ids_to_nodes: dict[str, list[Node]]):
     with con.cursor() as cur:
@@ -165,8 +380,14 @@ def get_pairs_score_optimized(con: connection, threshold) -> list[tuple]:
         GROUP BY id1, id2, score;
     """
 
+    score_threshold_val = _parse_score_thresh(threshold)
+    try:
+        scaled_threshold = int(score_threshold_val * 1000)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("score_thresh is out of range") from exc
+
     with con.cursor() as cur:
-        cur.execute(search_query, (int(float(threshold) * 1000),))
+        cur.execute(search_query, (scaled_threshold,))
         rows = cur.fetchall()
 
     return rows

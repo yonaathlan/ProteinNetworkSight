@@ -18,4 +18,7 @@ export const emptyState: GlobalState = {
   thresholds:{},
   tooManyModal:{},
   sortTable: Array<ColumnState>(),
+  normalization: {},
+  normalizationParams: {},
+  zeroVarianceVectors: [],
 };

@@ -13,7 +13,18 @@ interface ThresholdsModalProps {
 }
 
 const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onConfirm, length , headers, defaultValues}) => {
-  const [thresholds, setThresholds] = React.useState<Array<Array<number>>>( Array.from({ length }, () => [defaultValues.pos, defaultValues.neg]));
+  const [thresholds, setThresholds] = React.useState<Array<Array<number>>>(
+    Array.from({ length }, () => [defaultValues.pos, defaultValues.neg])
+  );
+  const [validationError, setValidationError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setThresholds(
+      Array.from({ length: headers.length }, () => [defaultValues.pos, defaultValues.neg])
+    );
+    setValidationError(null);
+  }, [isOpen, headers, defaultValues.pos, defaultValues.neg]);
+
   const modalStyle: React.CSSProperties = {
     display: isOpen ? 'block' : 'none',
     position: 'fixed',
@@ -29,14 +40,43 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onCo
     zIndex: 1000,
   };
 
-  const handleInputChange = (rowIndex: number, colIndex: number, value: String) => {
-    thresholds[rowIndex][colIndex] = Number(value);
+  const handleInputChange = (rowIndex: number, colIndex: number, value: string) => {
+    setValidationError(null);
+    const parsed = value.trim() === "" ? NaN : Number(value);
+    setThresholds((prev) =>
+      prev.map((row, idx) =>
+        idx === rowIndex
+          ? colIndex === 0
+            ? [parsed, row[1]]
+            : [row[0], parsed]
+          : row
+      )
+    );
+  };
+
+  const handleConfirm = () => {
+    const activeRows = thresholds.slice(0, headers.length);
+    for (let i = 0; i < activeRows.length; i++) {
+      const [pos, neg] = activeRows[i];
+      if (
+        !Number.isFinite(pos) ||
+        !Number.isFinite(neg) ||
+        pos < 0 ||
+        neg > 0 ||
+        neg > pos
+      ) {
+        setValidationError(
+          `Invalid thresholds for ${headers[i]}: must be finite and satisfy negative <= 0 <= positive.`
+        );
+        return;
+      }
+    }
+    onConfirm(activeRows);
   };
   
   const renderInputFields = () => {
-
-    return thresholds.map((row, rowIndex) => (
-      <div key={rowIndex} className="vectorWrapper">
+    return thresholds.slice(0, headers.length).map((row, rowIndex) => (
+      <div key={String(headers[rowIndex]) + "-" + rowIndex} className="vectorWrapper">
 
         <label className="vectorHeader">Thresholds for {headers[rowIndex]}</label>
 
@@ -46,11 +86,10 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onCo
             <input
               id={"positiveThreshold".concat(String(headers[rowIndex]))}
               type="number"
-              step="0.0001"
+              step="any"
               className="text-input"
               min={0}
-              max={1}
-              defaultValue={defaultValues.pos}
+              value={Number.isFinite(row[0]) ? row[0] : ""}
               onChange={(e) => handleInputChange(rowIndex, 0, e.target.value)}
 
             />
@@ -61,12 +100,10 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onCo
             <input
               id={"negativeThreshold".concat(String(headers[rowIndex]))}
               type="number"
-              step="0.0001"
+              step="any"
               className="text-input"
-              min={-1}
               max={0}
-              defaultValue={defaultValues.neg}
-              key={0}
+              value={Number.isFinite(row[1]) ? row[1] : ""}
               onChange={(e) => handleInputChange(rowIndex, 1, e.target.value)}
             />
           </div>
@@ -82,10 +119,12 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onCo
           {renderInputFields()}
         </div>
 
+        {validationError && <p className="detail-error">{validationError}</p>}
+
         {/* Buttons at the bottom */}
           <div style={{ marginTop: '20px', display: 'flex', flexDirection: 'row', justifyContent: 'center', alignItems: 'center'}}>
               <button type="button" className="btn btn--outline btn--wide" onClick={onClose}>CANCEL</button>
-              <button type="button" className="btn btn--primary btn--wide" onClick={() => onConfirm(thresholds)}>CONFIRM</button>
+              <button type="button" className="btn btn--primary btn--wide" onClick={handleConfirm}>CONFIRM</button>
           </div>
       </div>
     </div>

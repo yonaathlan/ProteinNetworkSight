@@ -20,7 +20,21 @@ export const makePostRequest = (
     headers: headers,
     body: body,
   })
-    .then((response) => response.json())
+    .then(async (response) => {
+      if (!response.ok) {
+        let errMsg = `Request failed with status ${response.status}`;
+        try {
+          const errBody = await response.json();
+          if (errBody && typeof errBody.error === "string") {
+            errMsg = errBody.error;
+          }
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(errMsg);
+      }
+      return response.json();
+    })
     .then((json) => {
       const jsonString = JSON.stringify(json);
       handleJsonString(jsonString);

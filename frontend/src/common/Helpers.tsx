@@ -1,108 +1,428 @@
 import { GraphDataMem, ICustomGraphData } from "../@types/graphs";
 import { makePostRequest } from "../common/PostRequest";
-import { set, getMany } from 'idb-keyval';
-import { INamesStringMap, threshMap, Missing, MissingItem } from "../@types/global";
-
+import { set, getMany } from "idb-keyval";
+import {
+  INamesStringMap,
+  threshMap,
+  Missing,
+  MissingItem,
+  NormalizationMethod,
+  NormalizationParams,
+  NormalizationParamsSignature,
+} from "../@types/global";
 import { MAX_NODES_PER_GRAPH, NO_STRING_ID } from "../Constants";
-
+import {
+  filterIndicesByThreshold,
+  getNormalizationSignature,
+  isNormalizationSignatureEqual,
+  recoverRawValue,
+} from "./normalization";
+import { getSuperpositionKey } from "./superposition";
+import { hasOwn, isSafeKey, safeGet, safeSet } from "./safeObject";
 
 export const isGraphMemValuesValid = (
-        graphData: ICustomGraphData, 
-        memThresholds: threshMap, 
-        selectedThreholds: threshMap,
-        missingNodes: {orgName: string, value: number}[], 
-        namesStringMap: INamesStringMap) => {
+  graphData: ICustomGraphData | null,
+  memThresholds: threshMap | undefined,
+  selectedThresholds: threshMap,
+  missingNodes: { orgName: string; value: number }[],
+  namesStringMap: INamesStringMap,
+  memScoreThreshold?: number,
+  selectedScoreThreshold?: number,
+  memNormalizationParams?: NormalizationParamsSignature,
+  selectedNormalizationParams?: NormalizationParamsSignature
+): boolean => {
+  if (!graphData || !memThresholds) return false;
+  if (
+    memThresholds.pos !== selectedThresholds.pos ||
+    memThresholds.neg !== selectedThresholds.neg
+  ) {
+    return false;
+  }
+  if (
+    selectedScoreThreshold !== undefined &&
+    memScoreThreshold !== selectedScoreThreshold
+  ) {
+    return false;
+  }
+  if (
+    selectedNormalizationParams !== undefined &&
+    !isNormalizationSignatureEqual(
+      memNormalizationParams,
+      selectedNormalizationParams
+    )
+  ) {
+    return false;
+  }
 
-
-    if (!graphData) return false;
-
-    if (memThresholds.pos !== selectedThreholds.pos || memThresholds.neg !== selectedThreholds.neg) return false;
-
-    for (const missingNode of missingNodes){
-        if (namesStringMap[missingNode.orgName].stringId !== NO_STRING_ID) return false;
+  for (const missingNode of missingNodes) {
+    if (safeGet(namesStringMap, missingNode.orgName)?.stringId !== NO_STRING_ID) {
+      return false;
     }
+  }
 
-    for (const node of graphData.nodes) {
-        if (namesStringMap[node.id].stringId === NO_STRING_ID) return false;
+  for (const node of graphData.nodes) {
+    if (safeGet(namesStringMap, node.id)?.stringId === NO_STRING_ID) {
+      return false;
     }
-    return true;
-}
+  }
+  return true;
+};
 
 export async function getGraphOfVector(
-    header: string, 
-    thresholds: threshMap, 
-    scoreThreshold: number, 
-    ignoreMissing: boolean, 
-    handleData: (jsonString: string) => void, 
-    handleError?: (error: string) => void): Promise<GraphDataMem | number> {
-        
-        const [val, namesStringMap, suggestionsObj] = await getMany([header + "_graph", "namesStringMap", "suggestionsObj"]);
-        
-        console.log("val: ", val);
-        if (val && isGraphMemValuesValid(val.graphData, val.thresholds, thresholds, val.missingNodes, namesStringMap as INamesStringMap)) {
-            console.log("loading graph data from memory");
-            return {graphData: val.graphData as ICustomGraphData, missingNodes: val.missingNodes as Missing, alternatives: val.alternatives as [string, string][]};
-        }
-        
-        console.log("getting graph data from server");
-        const [values_arr, ids_arr] = await getMany([header + "_data", "proteinsNames"])
-        const idsList: number[] = [];
-        const stringNames: string[] = [];
-        const proteins: string[] = [];
-        const missing: Missing = [];
-        const alternatives: [string, string][] = [];
+  header: string,
+  thresholds: threshMap,
+  scoreThreshold: number,
+  ignoreMissing: boolean,
+  handleData: (jsonString: string) => void,
+  handleError?: (error: string) => void,
+  normalization: NormalizationMethod = "none",
+  normalizationParams?: NormalizationParams
+): Promise<GraphDataMem | number> {
+  const [val, namesStringMap, suggestionsObj] = await getMany([
+    header + "_graph",
+    "namesStringMap",
+    "suggestionsObj",
+  ]);
 
-        let values_map: { [key: string]: number } = {};
-        for (let i = 0; i < values_arr.length; i++) {
-            values_map[ids_arr[i]] = values_arr[i];
-        }
+  const selectedNormSig = getNormalizationSignature(
+    normalization,
+    normalizationParams
+  );
 
-        Object.entries(namesStringMap as INamesStringMap).forEach(([orgName, { stringName, stringId }]) => {
-            const val = values_map[orgName];
-            if (val > thresholds.pos || val < thresholds.neg) {
-                if (stringId === NO_STRING_ID){
-                    missing.push({orgName: orgName, value: val} as MissingItem);
-                }
-                else{
-                    const suggestions: {[key: string]: number} = suggestionsObj.alternative_match[orgName];
-                    if (suggestions && Object.keys(suggestions)[0] == stringName){
-                        alternatives.push([orgName, stringName]);
-                    }
-                    idsList.push(stringId);
-                    stringNames.push(stringName);
-                    proteins.push(orgName);
-                }
-            }
-        });
+  if (
+    val &&
+    isGraphMemValuesValid(
+      val.graphData,
+      val.thresholds,
+      thresholds,
+      val.missingNodes,
+      namesStringMap as INamesStringMap,
+      val.scoreThreshold,
+      scoreThreshold,
+      val.normalizationParams,
+      selectedNormSig
+    )
+  ) {
+    return {
+      graphData: val.graphData as ICustomGraphData,
+      missingNodes: val.missingNodes as Missing,
+      alternatives: val.alternatives as [string, string][],
+    };
+  }
 
-        if (idsList.length > MAX_NODES_PER_GRAPH && !ignoreMissing){
-            return idsList.length;
-        }
+  const [values_arr, ids_arr] = (await getMany([
+    header + "_data",
+    "proteinsNames",
+  ])) as [Float64Array | number[], string[]];
 
-        set(header + "_graph", {
-            graphData: null,
-            thresholds: {...thresholds} as threshMap,
-            missingNodes: missing,
-            alternatives: alternatives
-        });
+  const idsList: number[] = [];
+  const stringNames: string[] = [];
+  const proteins: string[] = [];
+  const missing: Missing = [];
+  const alternatives: [string, string][] = [];
+  const clean_values_map: { [key: string]: number } = Object.create(null);
 
-        const body = {
-            values_map: values_map,
-            thresh_pos: thresholds.pos,
-            thresh_neg: thresholds.neg,
-            score_thresh: scoreThreshold,
-            proteins: proteins,
-            ids: idsList,
-            string_names: stringNames,
-        };
-        
-        console.log("body", body);
+  const passingIndices = filterIndicesByThreshold(values_arr, thresholds);
+  const seen = new Set<string>();
+  const nameMap = namesStringMap as INamesStringMap;
 
-        makePostRequest(JSON.stringify(body), "graphs", handleData, handleError);
-        return {graphData: null, missingNodes: missing, alternatives: alternatives};
+  for (let k = 0; k < passingIndices.length; k++) {
+    const idx = passingIndices[k];
+    const orgName = ids_arr[idx];
+    const value = values_arr[idx];
+    if (!Number.isFinite(value) || !isSafeKey(orgName) || seen.has(orgName)) {
+      continue;
+    }
+    const nameInfo = safeGet(nameMap, orgName);
+    if (!nameInfo) {
+      continue;
+    }
+    seen.add(orgName);
+
+    const { stringName, stringId } = nameInfo;
+    if (stringId === NO_STRING_ID) {
+      missing.push({ orgName, value } as MissingItem);
+    } else {
+      const altMatchMap = suggestionsObj?.alternative_match as
+        | { [key: string]: { [key: string]: number } }
+        | undefined;
+      const suggestions = safeGet(altMatchMap, orgName);
+      if (suggestions && Object.keys(suggestions)[0] == stringName) {
+        alternatives.push([orgName, stringName]);
+      }
+      idsList.push(stringId);
+      stringNames.push(stringName);
+      proteins.push(orgName);
+      safeSet(clean_values_map, orgName, value);
+    }
+  }
+
+  if (idsList.length > MAX_NODES_PER_GRAPH && !ignoreMissing) {
+    return idsList.length;
+  }
+
+  set(header + "_graph", {
+    graphData: null,
+    thresholds: { ...thresholds } as threshMap,
+    scoreThreshold,
+    normalization,
+    normalizationParams: selectedNormSig,
+    missingNodes: missing,
+    alternatives,
+  });
+
+  const body = {
+    values_map: clean_values_map,
+    thresh_pos: thresholds.pos,
+    thresh_neg: thresholds.neg,
+    score_thresh: scoreThreshold,
+    proteins,
+    ids: idsList,
+    string_names: stringNames,
+  };
+
+  makePostRequest(JSON.stringify(body), "graphs", handleData, handleError);
+  return { graphData: null, missingNodes: missing, alternatives };
+}
+
+export async function getSuperposedGraph(
+  vectors: string[],
+  thresholdsMap: { [vector: string]: threshMap },
+  normalizationMap: { [vector: string]: NormalizationMethod },
+  normalizationParamsMap: { [vector: string]: NormalizationParams },
+  scoreThreshold: number,
+  ignoreMissing: boolean,
+  handleData: (jsonString: string) => void,
+  handleError?: (error: string) => void
+): Promise<GraphDataMem | number> {
+  const uniqueVectors = Array.from(new Set(vectors)).filter(isSafeKey);
+  const cacheKey = getSuperpositionKey(uniqueVectors);
+
+  const selectedNormSigs: { [v: string]: NormalizationParamsSignature } =
+    Object.create(null);
+  for (const v of uniqueVectors) {
+    safeSet(
+      selectedNormSigs,
+      v,
+      getNormalizationSignature(
+        safeGet(normalizationMap, v) ?? "none",
+        safeGet(normalizationParamsMap, v)
+      )
+    );
+  }
+
+  const [cachedVal, initialNameMap] = await getMany([
+    cacheKey + "_graph",
+    "namesStringMap",
+  ]);
+
+  const isCachedValid = (): boolean => {
+    if (!cachedVal || !cachedVal.graphData) return false;
+    if (cachedVal.scoreThreshold !== scoreThreshold) return false;
+    if (Object.keys(cachedVal.thresholds ?? {}).length !== uniqueVectors.length) {
+      return false;
+    }
+    for (const v of uniqueVectors) {
+      const memThresh = safeGet(
+        cachedVal.thresholds as Record<string, threshMap> | undefined,
+        v
+      );
+      const selThresh = safeGet(thresholdsMap, v);
+      if (!memThresh || !selThresh || memThresh.pos !== selThresh.pos || memThresh.neg !== selThresh.neg) {
+        return false;
+      }
+      if (
+        (safeGet(
+          cachedVal.normalization as Record<string, NormalizationMethod> | undefined,
+          v
+        ) ?? "none") !== (safeGet(normalizationMap, v) ?? "none")
+      ) {
+        return false;
+      }
+      if (
+        !isNormalizationSignatureEqual(
+          safeGet(
+            cachedVal.normalizationParams as
+              | Record<string, NormalizationParamsSignature>
+              | undefined,
+            v
+          ),
+          safeGet(selectedNormSigs, v)
+        )
+      ) {
+        return false;
+      }
+    }
+    const nameMap = initialNameMap as INamesStringMap;
+    for (const missingNode of cachedVal.missingNodes ?? []) {
+      if (safeGet(nameMap, missingNode.orgName)?.stringId !== NO_STRING_ID) {
+        return false;
+      }
+    }
+    for (const node of cachedVal.graphData.nodes ?? []) {
+      if (safeGet(nameMap, node.id)?.stringId === NO_STRING_ID) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (isCachedValid()) {
+    return {
+      graphData: cachedVal.graphData as ICustomGraphData,
+      missingNodes: cachedVal.missingNodes as Missing,
+      alternatives: cachedVal.alternatives as [string, string][],
+    };
+  }
+
+  const fetched = await getMany([
+    ...uniqueVectors.map((v) => v + "_data"),
+    "proteinsNames",
+    "namesStringMap",
+    "suggestionsObj",
+  ]);
+
+  const vecCount = uniqueVectors.length;
+  const proteinsNames = fetched[vecCount] as string[];
+  const namesStringMap = fetched[vecCount + 1] as INamesStringMap;
+  const suggestionsObj = fetched[vecCount + 2];
+
+  const passingByProtein = new Map<
+    string,
+    { triggeredVectors: string[]; values: { [v: string]: number } }
+  >();
+
+  for (let vi = 0; vi < vecCount; vi++) {
+    const v = uniqueVectors[vi];
+    const dataArr = fetched[vi] as Float64Array | number[] | undefined;
+    const thresh = safeGet(thresholdsMap, v);
+    if (!dataArr || !thresh) continue;
+
+    const passingIndices = filterIndicesByThreshold(dataArr, thresh);
+    for (let k = 0; k < passingIndices.length; k++) {
+      const idx = passingIndices[k];
+      const orgName = proteinsNames[idx];
+      const val = dataArr[idx];
+      if (!Number.isFinite(val) || !isSafeKey(orgName) || !hasOwn(namesStringMap, orgName)) continue;
+
+      let entry = passingByProtein.get(orgName);
+      if (!entry) {
+        const valuesObj: { [v: string]: number } = Object.create(null);
+        safeSet(valuesObj, v, val);
+        entry = { triggeredVectors: [v], values: valuesObj };
+        passingByProtein.set(orgName, entry);
+      } else if (!hasOwn(entry.values, v)) {
+        entry.triggeredVectors.push(v);
+        safeSet(entry.values, v, val);
+      }
+    }
+  }
+
+  const idsList: number[] = [];
+  const stringNames: string[] = [];
+  const proteins: string[] = [];
+  const missing: Missing = [];
+  const alternatives: [string, string][] = [];
+
+  const vectorsPayload: {
+    [v: string]: {
+      values_map: { [orgName: string]: number };
+      thresh_pos: number;
+      thresh_neg: number;
+    };
+  } = Object.create(null);
+  const rawValuesPayload: { [v: string]: { [orgName: string]: number } } =
+    Object.create(null);
+  const cachedThresholds: { [v: string]: threshMap } = Object.create(null);
+  const cachedNorms: { [v: string]: NormalizationMethod } = Object.create(null);
+
+  for (const v of uniqueVectors) {
+    const vThresh = safeGet(thresholdsMap, v);
+    if (!vThresh) continue;
+    safeSet(vectorsPayload, v, {
+      values_map: Object.create(null),
+      thresh_pos: vThresh.pos,
+      thresh_neg: vThresh.neg,
+    });
+    safeSet(rawValuesPayload, v, Object.create(null));
+    safeSet(cachedThresholds, v, { ...vThresh });
+    safeSet(cachedNorms, v, safeGet(normalizationMap, v) ?? "none");
+  }
+
+  passingByProtein.forEach((entry, orgName) => {
+    const nameInfo = safeGet(namesStringMap, orgName);
+    if (!nameInfo) return;
+    const { stringName, stringId } = nameInfo;
+    if (stringId === NO_STRING_ID) {
+      const firstVec = entry.triggeredVectors[0];
+      missing.push({
+        orgName,
+        value: safeGet(entry.values, firstVec) ?? 0,
+        vectors: entry.triggeredVectors,
+      });
+      return;
+    }
+
+    const altMatchMap = suggestionsObj?.alternative_match as
+      | { [key: string]: { [key: string]: number } }
+      | undefined;
+    const suggestions = safeGet(altMatchMap, orgName);
+    if (suggestions && Object.keys(suggestions)[0] == stringName) {
+      alternatives.push([orgName, stringName]);
+    }
+
+    idsList.push(stringId);
+    stringNames.push(stringName);
+    proteins.push(orgName);
+
+    for (let i = 0; i < entry.triggeredVectors.length; i++) {
+      const v = entry.triggeredVectors[i];
+      const normVal = safeGet(entry.values, v);
+      if (normVal === undefined) continue;
+      const vecCfg = safeGet(vectorsPayload, v);
+      if (vecCfg) {
+        safeSet(vecCfg.values_map, orgName, normVal);
+      }
+      const rawMap = safeGet(rawValuesPayload, v);
+      if (rawMap) {
+        safeSet(
+          rawMap,
+          orgName,
+          recoverRawValue(normVal, safeGet(normalizationParamsMap, v))
+        );
+      }
+    }
+  });
+
+  if (idsList.length > MAX_NODES_PER_GRAPH && !ignoreMissing) {
+    return idsList.length;
+  }
+
+  set(cacheKey + "_graph", {
+    graphData: null,
+    thresholds: cachedThresholds,
+    scoreThreshold,
+    normalization: cachedNorms,
+    normalizationParams: selectedNormSigs,
+    missingNodes: missing,
+    alternatives,
+  });
+
+  const body = {
+    selected_vectors: uniqueVectors,
+    vectors: vectorsPayload,
+    raw_values: rawValuesPayload,
+    score_thresh: scoreThreshold,
+    proteins,
+    ids: idsList,
+    string_names: stringNames,
+  };
+
+  makePostRequest(JSON.stringify(body), "superpose", handleData, handleError);
+  return { graphData: null, missingNodes: missing, alternatives };
 }
 
 export const getMod = (name: string) => {
-    const parts = name.split("_");
-    return parts.length > 1 ? "_" + parts[parts.length - 1] : "";
-}
+  const parts = name.split("_");
+  return parts.length > 1 ? "_" + parts[parts.length - 1] : "";
+};

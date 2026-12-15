@@ -1,34 +1,84 @@
-import { useCallback, useRef, useState,useEffect, forwardRef, useImperativeHandle } from "react";
-import { Drug_Info, ICustomLink, ICustomNode } from "../@types/graphs";
-import { IGraphProps } from "../@types/props";
+import {
+  useCallback,
+  useRef,
+  useState,
+  useEffect,
+  forwardRef,
+  useImperativeHandle,
+} from "react";
+import { Drug_Info, ICustomGraphData, ICustomLink, ICustomNode } from "../@types/graphs";
+import { IGraphProps, MenuItem } from "../@types/props";
 import "../styles/Graph.css";
 import "../styles/Button.css";
 import CytoscapeComponent from "react-cytoscapejs";
-import cytoscape from 'cytoscape';
+import cytoscape from "cytoscape";
 import Panel from "./Panel";
 import ContextMenu from "./ContextMenu";
-import { saveAs } from 'file-saver';
-import { get, set, keys } from 'idb-keyval';
+import { saveAs } from "file-saver";
+import { get, set, keys } from "idb-keyval";
 import { useStateMachine } from "little-state-machine";
-import { MenuItem } from "../@types/props";
-import { supportedSettings, SupportedFileType, SupportedLayout, SupportedNodeSize, SupportedOpacity, SupportedNodeColor } from "../common/GraphSettings";
-import { faEye, faDiagramProject, faDownload, faPencil, faFloppyDisk, faSpinner, faBrush, faPlus , faMinus, faUpRightAndDownLeftFromCenter, faDownLeftAndUpRightToCenter, faExpand } from '@fortawesome/free-solid-svg-icons';
+import {
+  supportedSettings,
+  SupportedFileType,
+  SupportedLayout,
+  SupportedNodeSize,
+  SupportedOpacity,
+  SupportedNodeColor,
+} from "../common/GraphSettings";
+import {
+  faEye,
+  faDiagramProject,
+  faDownload,
+  faPencil,
+  faFloppyDisk,
+  faSpinner,
+  faBrush,
+  faPlus,
+  faMinus,
+  faUpRightAndDownLeftFromCenter,
+  faDownLeftAndUpRightToCenter,
+  faExpand,
+} from "@fortawesome/free-solid-svg-icons";
 import svg from "cytoscape-svg";
-import fcose from 'cytoscape-fcose';
+import fcose from "cytoscape-fcose";
 // @ts-ignore
-import cise from 'cytoscape-cise';
+import cise from "cytoscape-cise";
 // @ts-ignore
-import elk from 'cytoscape-elk';
-import lcsl from '../LCSL_Layout/index';
+import elk from "cytoscape-elk";
+import lcsl from "../LCSL_Layout/index";
 import { updateShowError } from "../common/UpdateActions";
 import { INamesStringMap } from "../@types/global";
 import { getMod } from "../common/Helpers";
+import {
+  buildNodePieAndBorderData,
+  computeNodeBaseSizeMap,
+  NodePieAndBorderData,
+  resolveUnanimousPositions,
+} from "../common/superposition";
+import { isSafeKey, safeGet, safeSet, sanitizeFilename } from "../common/safeObject";
 
-cytoscape.use( lcsl );
-cytoscape.use( fcose );
-cytoscape.use( cise );
-cytoscape.use( elk );
-cytoscape.use( svg );
+let unanimousHasFitted = false;
+let unanimousFittedFileName = "";
+let unanimousSavedViewport: {
+  zoom: number;
+  pan: { x: number; y: number };
+} | null = null;
+
+function isNodePositive(node: ICustomNode): boolean {
+  if (node.signConsensus === "negative") return false;
+  if (node.signConsensus === "positive") return true;
+  if (node.vectorValues && node.activeVectors && node.activeVectors.length === 1) {
+    const entry = safeGet(node.vectorValues, node.activeVectors[0]);
+    if (entry) return entry.sign >= 0;
+  }
+  return node.size === undefined || node.size >= 0;
+}
+
+cytoscape.use(lcsl);
+cytoscape.use(fcose);
+cytoscape.use(cise);
+cytoscape.use(elk);
+cytoscape.use(svg);
 
 interface CytoscapeStyle {
   selector: string;
@@ -40,585 +90,1000 @@ interface CytoscapeStyle {
     "background-image"?: string;
     "line-color"?: string;
     opacity?: number;
+    "border-width"?: string;
+    "border-style"?: string;
+    "border-color"?: string;
+    "pie-size"?: string;
+    [key: string]: string | number | undefined;
   };
+}
+
+const SLICE_DIVIDER_COLOR = "#ffffff";
+const SLICE_DIVIDER_SIZE_PERCENT = 1.5;
+const SLICE_SHADE_TINTS = [0, 0.3, 0.55] as const;
+
+function blendHexColor(hex: string, ratio: number): string {
+  if (ratio <= 0) return hex;
+  const normalized = hex.trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(normalized);
+  if (!match) return hex;
+
+  let digits = match[1];
+  if (digits.length === 3) {
+    digits = digits
+      .split("")
+      .map((ch) => ch + ch)
+      .join("");
+  }
+
+  const r = parseInt(digits.slice(0, 2), 16);
+  const g = parseInt(digits.slice(2, 4), 16);
+  const b = parseInt(digits.slice(4, 6), 16);
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  const target = luminance > 220 ? 0 : 255;
+
+  const mix = (channel: number) =>
+    Math.round(channel + (target - channel) * ratio)
+      .toString(16)
+      .padStart(2, "0");
+
+  return `#${mix(r)}${mix(g)}${mix(b)}`;
+}
+
+function getSliceContrastStep(index: number, total: number): number {
+  if (index === total - 1 && total % 3 === 1) {
+    return 1;
+  }
+  return index % 3;
 }
 
 /**
- * The component create the graph, using cytoscape.js library.
- * The props are the graph data and the clikceed vector (for the files)
+ * Enhances multi-vector superposed pie nodes with stepped per-slice shade
+ * contrast and crisp radial slice dividers (when 2 * k <= 16) so adjacent
+ * same-sign slices remain visually distinguishable and countable.
+ * Single-vector and non-vector nodes remain solid circles (pieSize: "0%"),
+ * and mixed/consistent border styling from buildNodePieAndBorderData is preserved.
  */
-const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(({graphData, clickedVector, alertLoading}, ref) => {
-  const { state, actions } = useStateMachine({ updateShowError });
-  const cyRef = useRef<cytoscape.Core | null>(null);
-  const [selectedNode, setSelectedNode] = useState<ICustomNode | null>(null);
-  const [openPanel, setOpenPanel] = useState(false);
-  const [openContextMenu, setOpenContextMenu] = useState(false);
-  const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
-  const [elements, setElements] = useState<Array<any>>([])
-  const [curNodeSize, setCurNodeSize] = useState<SupportedNodeSize>(supportedSettings.nodeSizes.NORMAL);
-  const [curNodeColor, setCurNodeColor] = useState<{pos: SupportedNodeColor, neg: SupportedNodeColor}>({pos: supportedSettings.nodeColors.blue, neg: supportedSettings.nodeColors.red});
-  const [curLayout, setCurLayout] = useState<SupportedLayout>(supportedSettings.layouts.CIRCLE);
-  const [showingSTRINGNames, setShowingSTRINGNames] = useState<boolean>(false);
-  
-  const drugs_ref = useRef<any>(null);
-  const layoutRef = useRef<any>(null);
+export function buildSeparatedPieAndBorderData(
+  node: ICustomNode,
+  posColor: string,
+  negColor: string
+): NodePieAndBorderData {
+  const basePie = buildNodePieAndBorderData(node, posColor, negColor);
+  const activeVectors = node.activeVectors;
+  if (
+    basePie.pieSize === "0%" ||
+    !activeVectors ||
+    activeVectors.length <= 1 ||
+    !node.vectorValues
+  ) {
+    return basePie;
+  }
 
-  const [myStyle, setMyStyle] = useState<CytoscapeStyle[]>([
-    {
-      selector: "node",
-      style: {
-        "background-color": "data(color)",
-        label: "data(label)",
-        width: "data(size)",
-        height: "data(size)",
-        "background-image": '#FFFFFF', 
-      },
-    },
-    {
-      selector: "edge",
-      style: {
-        "line-color": "data(color)",
-        "background-image": '#FFFFFF',
-        opacity: supportedSettings.opacities.NORMAL
-      },
-    },
-  ]);
-    // In CytoscapejsComponentself
-  const rafIdsRef = useRef<Set<number>>(new Set());
-  const isMountedRef = useRef(true);
-  
-  const [layout, setLayout] = useState<any>({
-    name: supportedSettings.layouts.CIRCLE,
-    fit: true, // whether to fit the viewport to the graph
-    padding: 30, // padding used on fit
-    avoidOverlap: true, // prevents node overlap, may overflow boundingBox if not enough space
-    avoidOverlapPadding: 50 * curNodeSize, // extra spacing around nodes when avoidOverlap: true
-    nodeDimensionsIncludeLabels: false, // Excludes the label when calculating node bounding boxes for the layout algorithm
-    condense: true, // uses all available space on false, uses minimal space on true
-    animate: false,
-    positions: false,
-    stop: async function() {
-      console.log("layout stop on cytoscape");
-      alertLoading();
+  const k = Math.min(activeVectors.length, 16);
+  const shadedColors: string[] = [];
+  for (let i = 0; i < k; i++) {
+    const baseColor = String(basePie[`pie${i + 1}Color`]);
+    const tint = SLICE_SHADE_TINTS[getSliceContrastStep(i, k)];
+    shadedColors.push(blendHexColor(baseColor, tint));
+  }
+
+  const data: NodePieAndBorderData = { ...basePie };
+  for (let i = 1; i <= 16; i++) {
+    data[`pie${i}Size`] = 0;
+    data[`pie${i}Color`] = posColor;
+  }
+
+  if (k <= 8) {
+    const dividerSize = SLICE_DIVIDER_SIZE_PERCENT;
+    const sliceSize =
+      Math.floor(((100 - k * dividerSize) / k) * 10000) / 10000;
+    for (let i = 0; i < k; i++) {
+      const sliceSlot = i * 2 + 1;
+      const dividerSlot = i * 2 + 2;
+      data[`pie${sliceSlot}Size`] = sliceSize;
+      data[`pie${sliceSlot}Color`] = shadedColors[i];
+      data[`pie${dividerSlot}Size`] = dividerSize;
+      data[`pie${dividerSlot}Color`] = SLICE_DIVIDER_COLOR;
     }
-  });
+  } else {
+    const sliceSize = Math.floor((100 / k) * 10000) / 10000;
+    for (let i = 0; i < k; i++) {
+      data[`pie${i + 1}Size`] = sliceSize;
+      data[`pie${i + 1}Color`] = shadedColors[i];
+    }
+  }
 
-  const [isLoading, setIsLoading] = useState(true);
+  return data;
+}
 
-  //Create a ref to the cy core, and an on click function for the nodes
-  const handleCyInit = useCallback(
-    async (cy: cytoscape.Core) => {
-      cyRef.current = cy;
+function buildPieNodeStyles(): Record<string, string> {
+  const pieStyles: Record<string, string> = {};
+  for (let i = 1; i <= 16; i++) {
+    pieStyles[`pie-${i}-background-color`] = `data(pie${i}Color)`;
+    pieStyles[`pie-${i}-background-size`] = `data(pie${i}Size)`;
+  }
+  return pieStyles;
+}
 
-      cy.on("error", (event, err) => {
-        actions.updateShowError({ showError: true });
-      });
-
-      document.addEventListener('contextmenu', event => {
-        event.preventDefault();
-      });
-
-      cy.on("cxttap", (event) => {
-        event.stopImmediatePropagation();
-        event.stopPropagation();
-        event.preventDefault();
-      
-        setTimeout(() => {
-          setOpenContextMenu(false);
-          setOpenContextMenu(true);
-      
-          const Xpos = event.originalEvent.x;
-          const Ypos = event.originalEvent.y;
-          setMenuPosition({ x: Xpos, y: Ypos });
-        }, 0.0001);
-      });
-      
-      
-      cy.on('free', 'node', (event) => {
-        setCurLayout(supportedSettings.layouts.PRESET);
-      });
-
-      window.addEventListener("error", (event) => {
-        actions.updateShowError({ showError: true });
-      });
-
-      window.addEventListener("click", (event) => {
-        setOpenContextMenu(false);
-      });
-
-      cyRef.current.on("click", "node", (event) => {
-        const node = event.target;
-        console.log("clicked node", node.id());
-        const clickedNode = (graphData.nodes as ICustomNode[]).find((n: ICustomNode) => n.id === node.id());
-        if (!clickedNode) return;
-        const drug_ids = clickedNode.drug;
-        console.log(drug_ids);
-        drugs_ref.current = Object.entries(graphData.drugs as {[key: number]: Drug_Info})
-          .filter(([key, value]) => clickedNode?.drug?.includes(Number(key)))
-          .map(([key, value]) => {return {...value, drug_id: Number(key)}});
-        setSelectedNode({...clickedNode} as ICustomNode);
-        setOpenPanel(true);
-      });
-    },
-    [graphData,clickedVector, state.fileName]
-  );
-
-  const createNodes = (elements: Array<any>, nodes: ICustomNode[]) => {
-    nodes.forEach((node) => 
-      elements.push({
-        data: {
-          id: node.id,
-          label: node.id,
-          color: node.color,
-          size: Math.abs(node.size === undefined ? 0 : node.size) * 110,  // set the size of the node to be bigger so it will be shown in the graph.
-          positive: node.size === undefined || node.size > 0 ? true : false,
-          linksWeights: node.linksWeights === undefined ? 0 : node.linksWeights
-        },
-      })
+const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
+  (
+    { graphData, clickedVector, unanimousLayoutEnabled = false, alertLoading },
+    ref
+  ) => {
+    const { state, actions } = useStateMachine({ updateShowError });
+    const cyRef = useRef<cytoscape.Core | null>(null);
+    const initializedCyRef = useRef<cytoscape.Core | null>(null);
+    const [selectedNode, setSelectedNode] = useState<ICustomNode | null>(null);
+    const [openPanel, setOpenPanel] = useState(false);
+    const [openContextMenu, setOpenContextMenu] = useState(false);
+    const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
+    const [elements, setElements] = useState<Array<any>>([]);
+    const [curNodeSize, setCurNodeSize] = useState<SupportedNodeSize>(
+      supportedSettings.nodeSizes.NORMAL
     );
-    console.log("nodes: ", nodes);
-  };
-
-  // The function create the links data for the elements array
-  const createLinks = (elements: Array<any>, links: ICustomLink[]) => {
-    links.forEach((link) =>
-      elements.push({
-        data: {
-          source: link.source,
-          target: link.target,
-          label: `Edge from ${link.source} to ${link.target} `,
-          color: getLinkColor(link.score === undefined ? 1994 : link.score),
-          weight: link.score === undefined ? 1994 : link.score,
-        },
-      })
+    const [curNodeColor, setCurNodeColor] = useState<{
+      pos: SupportedNodeColor;
+      neg: SupportedNodeColor;
+    }>({
+      pos: supportedSettings.nodeColors.blue,
+      neg: supportedSettings.nodeColors.red,
+    });
+    const [curLayout, setCurLayout] = useState<SupportedLayout>(
+      supportedSettings.layouts.CIRCLE
     );
-  };
+    const [showingSTRINGNames, setShowingSTRINGNames] =
+      useState<boolean>(false);
 
-  const fetchData = useCallback(async () => {
-    try {
-      setIsLoading(true);
+    const drugs_ref = useRef<any>(null);
+    const layoutRef = useRef<any>(null);
+    const graphDataRef = useRef<ICustomGraphData>(graphData);
+    graphDataRef.current = graphData;
 
-      const newElements: any[] = [];
-      createNodes(newElements, graphData.nodes);
-      createLinks(newElements, graphData.links);
-      
-      setElements(newElements);
+    const unanimousEnabledRef = useRef<boolean>(unanimousLayoutEnabled);
+    unanimousEnabledRef.current = unanimousLayoutEnabled;
 
-      if ((await keys()).includes(clickedVector + "_layout")) {
-        applySavedGraph();
-      }      
-      else {
-        console.log("Setting the elements for the first time");
-      }
-    } catch (error) {
-      console.error("Error loading graph data", error);
-    }
-    finally {
-      // Set loading to false when the operation is complete
-      setIsLoading(false);
-    }
-  }, []);
-  
-  useEffect(() => {
-    fetchData();
-  }, [ graphData.nodes, graphData.links, state.fileName, fetchData]);
+    const curLayoutRef = useRef<SupportedLayout>(curLayout);
+    curLayoutRef.current = curLayout;
 
-  const layoutRender = () => {
-    console.log("applying layout");
-    console.log("layout name", layout.name);
-    console.log("graph data nodes", graphData.nodes);
-    try {
-      if (graphData.nodes.length === 0 && layout.name === supportedSettings.layouts.CISE) {
-        console.log("no nodes and cise");
-        return
-      };
-      layoutRef.current = cyRef.current?.layout(layout);
-      if (layoutRef.current) layoutRef.current.run();
-    }
-    catch (error) {
-      console.error("Error applying layout", error);
-      actions.updateShowError({ showError: true });
-    }
-  }
+    const curNodeSizeRef = useRef<SupportedNodeSize>(curNodeSize);
+    curNodeSizeRef.current = curNodeSize;
 
-  useEffect(() => {
-    layoutRender();
-  }, [layout, curNodeSize, elements]);
+    const curNodeColorRef = useRef(curNodeColor);
+    curNodeColorRef.current = curNodeColor;
 
-  
-  // The function handle a click on the close button on the panel
-  const handleOnclickClosePanel = useCallback(() => {
-    setOpenPanel(false);
-  }, []);
+    const [myStyle, setMyStyle] = useState<CytoscapeStyle[]>([
+      {
+        selector: "node",
+        style: {
+          "background-color": "data(color)",
+          label: "data(label)",
+          width: "data(size)",
+          height: "data(size)",
+          "background-image": "#FFFFFF",
+          "pie-size": "data(pieSize)",
+          "border-width": "data(borderWidth)",
+          "border-style": "data(borderStyle)",
+          "border-color": "data(borderColor)",
+          ...buildPieNodeStyles(),
+        },
+      },
+      {
+        selector: "edge",
+        style: {
+          "line-color": "data(color)",
+          "background-image": "#FFFFFF",
+          opacity: supportedSettings.opacities.NORMAL,
+        },
+      },
+    ]);
 
+    const myStyleRef = useRef<CytoscapeStyle[]>(myStyle);
+    myStyleRef.current = myStyle;
 
+    const rafIdsRef = useRef<Set<number>>(new Set());
+    const isMountedRef = useRef(true);
+    const skipViewportSaveRef = useRef<boolean>(false);
 
-  //The function return the color of the link, based on the score
-  const getLinkColor = (score: Number) => {
-    if (score === 1994) return "white";
-    if (score.valueOf() >= 0.95) return "black";
-    if (score.valueOf() >= 0.9) return "#101010";
-    if (score.valueOf() >= 0.8) return "#282828";
-    if (score.valueOf() >= 0.7) return "#383838";
-    if (score.valueOf() >= 0.6) return "#484848";
-    if (score.valueOf() >= 0.5) return "#585858";
-    if (score.valueOf() >= 0.4) return "#696969";
-    if (score.valueOf() >= 0.3) return "#888888";
-    return "white";
-  };
+    const persistUnanimousPositions = useCallback(async (preserveViewport = false) => {
+      const cy = cyRef.current;
+      if (!unanimousEnabledRef.current || !cy || cy.destroyed()) return;
 
-  const saveGraph = async () => {
-    try {
-
-      const nodePositions = cyRef.current?.nodes().map((node) => {
-        let positionObj = node.position();
-        return {[node.id()]: {x: positionObj.x, y: positionObj.y}};
+      const currentPositions: Record<string, { x: number; y: number }> = Object.create(null);
+      cy.nodes().forEach((node) => {
+        const pos = node.position();
+        if (Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+          safeSet(currentPositions, node.id(), { x: pos.x, y: pos.y });
+        }
       });
 
-      if (nodePositions === undefined) {
-        console.log("nodePositions is undefined");
-        return false
-      };
-
-      const graphLayout = {
-        positions: [...nodePositions],
-        elements: elements,
-        layout: curLayout,
-        nodeSize: curNodeSize,
-        opacity: myStyle[1].style.opacity,
-        color: curNodeColor
+      if (Object.keys(currentPositions).length === 0) return;
+      if (!preserveViewport && !skipViewportSaveRef.current) {
+        unanimousSavedViewport = {
+          zoom: cy.zoom(),
+          pan: { ...cy.pan() },
+        };
       }
-      console.log(graphLayout);
-      set(clickedVector + "_layout", graphLayout);
-      return true;
-    } catch (error) {
-      console.error("Error saving node positions to IndexedDB", error);
-    }
-    return false;
-  };
-
-  const applySavedGraph = async () => {
-    console.log("applySavedGraph");
-    const graphLayout = await get(clickedVector + "_layout")
-    if (graphLayout) {
-      console.log(graphLayout);
-      console.log("graphLayout found in local storage, applying it");
-      
-      applyOpacity(graphLayout.opacity);
-      applyNodeSize(graphLayout.nodeSize);
-      applyNodeColor('pos', graphLayout.color.pos);
-      applyNodeColor('neg', graphLayout.color.neg);
-      setCurNodeSize(graphLayout.nodeSize);
-
-      let layoutName = graphLayout.layout;
-
-      setCurLayout(layoutName as SupportedLayout);
-      layoutName = (layoutName === supportedSettings.layouts.CISE && graphData.nodes.length === 0) ? supportedSettings.layouts.CIRCLE : layoutName;
-      let newLayout = {
-        ...layout,
-        name: supportedSettings.layouts.PRESET,
-        animate: true,
-        fit: true,
-      };
-
-      newLayout.positions = graphLayout.positions.reduce((positionsObj: any, node: any) => {
-        const nodeId = Object.keys(node)[0];
-        positionsObj[nodeId] = node[nodeId];
-        return positionsObj;
-      }, {});
-
-      setLayout(newLayout);
-      return true;
-    }
-    return false;
-  }
-
-  const getGraphBlob = (type: SupportedFileType) => {
-    const cy = cyRef.current;
-    if (cy){
-      let blob: Blob;
-      switch (type) {
-        case supportedSettings.fileTypes.SVG:
-          blob = new Blob([cy.svg()], { type: "image/svg+xml;charset=utf-8" });
-          break;
-        case supportedSettings.fileTypes.PNG:
-          blob = cy.png({ output: "blob", full: true });
-          break;
-        case supportedSettings.fileTypes.JSON:
-          blob = new Blob([JSON.stringify(cy.json())], { type: "application/json" });
-          break;
-        default:
-          console.log("type not supported");
-          return null;
+      try {
+        const prev = await get("unanimous_layout");
+        const mergedPositions: Record<string, { x: number; y: number }> = Object.create(null);
+        if (prev?.positions && typeof prev.positions === "object") {
+          for (const key of Object.keys(prev.positions)) {
+            if (isSafeKey(key)) {
+              safeSet(mergedPositions, key, prev.positions[key]);
+            }
+          }
+        }
+        for (const key of Object.keys(currentPositions)) {
+          safeSet(mergedPositions, key, currentPositions[key]);
+        }
+        await set("unanimous_layout", {
+          positions: mergedPositions,
+          layout: curLayoutRef.current,
+          nodeSize: curNodeSizeRef.current,
+          opacity: myStyleRef.current[1].style.opacity,
+          color: curNodeColorRef.current,
+        });
+      } catch (err) {
+        console.error("Failed to persist unanimous layout", err);
       }
-      return blob;
-    }
-    else{
-      console.log("no cy");
-    }
-    return null;
-  }
+    }, []);
 
-  const downloadGraph = async (type: SupportedFileType) => {
-    const cy = cyRef.current;
-    if (cy){
-      let blob: Blob;
-      if (type === supportedSettings.fileTypes.SVG) {
-        blob = new Blob([cy.svg()], { type: "image/svg+xml;charset=utf-8" });
-      } else if (type === supportedSettings.fileTypes.PNG) {
-        blob = cy.png({ output: "blob", full: true });
-      } else if (type === supportedSettings.fileTypes.JSON) {
-        blob = new Blob([JSON.stringify(cy.json())], { type: "application/json" });
-      }
-      else{
-        console.log("type not supported");
+    const [layout, setLayout] = useState<any>({
+      name: supportedSettings.layouts.CIRCLE,
+      fit: true,
+      padding: 30,
+      avoidOverlap: true,
+      avoidOverlapPadding: 50 * curNodeSize,
+      nodeDimensionsIncludeLabels: false,
+      condense: true,
+      animate: false,
+      positions: false,
+      stop: async function () {
+        if (unanimousEnabledRef.current) {
+          const isPresetNoFit =
+            layoutStateRef.current?.name === supportedSettings.layouts.PRESET &&
+            !layoutStateRef.current?.fit;
+          await persistUnanimousPositions(isPresetNoFit);
+        }
+        alertLoading();
+      },
+    });
+
+    const layoutStateRef = useRef<any>(layout);
+    layoutStateRef.current = layout;
+
+    const handleCyViewport = useCallback(() => {
+      const cy = cyRef.current;
+      if (
+        !unanimousEnabledRef.current ||
+        skipViewportSaveRef.current ||
+        !cy ||
+        cy.destroyed()
+      ) {
         return;
       }
-      saveAs(blob, state.fileName.split('.')[0] + '_' + clickedVector + '.' + type);
-    }
-    else{
-      console.log("no cy");
-    }
-  };
+      unanimousSavedViewport = {
+        zoom: cy.zoom(),
+        pan: { ...cy.pan() },
+      };
+    }, []);
 
-  useEffect(() => {
-    return () => {
-      isMountedRef.current = false;
-      rafIdsRef.current.forEach((id) => window.cancelAnimationFrame(id));
-      rafIdsRef.current.clear();
-      
-      const layout = layoutRef.current;
-      const cy = cyRef.current;
+    const [isLoading, setIsLoading] = useState(true);
 
-      if (layout) {
-        layout.stop();
-        layout.removeAllListeners?.();
-        layoutRef.current = null;
+    // Register global DOM listeners once and clean up on unmount
+    useEffect(() => {
+      const handleContextMenu = (event: MouseEvent) => {
+        event.preventDefault();
+      };
+      const handleWindowError = () => {
+        actions.updateShowError({ showError: true });
+      };
+      const handleWindowClick = () => {
+        setOpenContextMenu(false);
+      };
+
+      document.addEventListener("contextmenu", handleContextMenu);
+      window.addEventListener("error", handleWindowError);
+      window.addEventListener("click", handleWindowClick);
+
+      return () => {
+        document.removeEventListener("contextmenu", handleContextMenu);
+        window.removeEventListener("error", handleWindowError);
+        window.removeEventListener("click", handleWindowClick);
+      };
+    }, [actions]);
+
+    useEffect(() => {
+      if (!unanimousLayoutEnabled) {
+        unanimousHasFitted = false;
+        unanimousSavedViewport = null;
+      } else if (unanimousFittedFileName !== state.fileName) {
+        unanimousHasFitted = false;
+        unanimousSavedViewport = null;
+        unanimousFittedFileName = state.fileName;
       }
+    }, [unanimousLayoutEnabled, state.fileName]);
 
-      cy?.stop(true, true);
-      // Don't destroy cy here — cytoscape.js React component manages that
-      // Just null the ref so stale callbacks can't reach it
-      cyRef.current = null;
-      
-      // Re-arm for the next render
-      isMountedRef.current = true;
-    };
-  }, [clickedVector]);
+    const handleCyInit = useCallback(
+      async (cy: cytoscape.Core) => {
+        cyRef.current = cy;
+        if (initializedCyRef.current === cy) return;
+        initializedCyRef.current = cy;
 
-  // Patch rAF on mount to track IDs
-  useEffect(() => {
-    const originalRaf = window.requestAnimationFrame;
-    const originalCaf = window.cancelAnimationFrame;
+        cy.off("viewport", handleCyViewport);
+        if (unanimousEnabledRef.current) {
+          cy.on("viewport", handleCyViewport);
+        }
 
-    window.requestAnimationFrame = (cb) => {
-      const id = originalRaf((timestamp) => {
-        rafIdsRef.current.delete(id);
-        if (isMountedRef.current) cb(timestamp);
-        // If unmounted, silently drop the frame — no cb() call
+        cy.on("error", () => {
+          actions.updateShowError({ showError: true });
+        });
+
+        cy.on("cxttap", (event) => {
+          event.stopImmediatePropagation();
+          event.stopPropagation();
+          event.preventDefault();
+
+          setTimeout(() => {
+            setOpenContextMenu(false);
+            setOpenContextMenu(true);
+
+            const Xpos = event.originalEvent.x;
+            const Ypos = event.originalEvent.y;
+            setMenuPosition({ x: Xpos, y: Ypos });
+          }, 0.0001);
+        });
+
+        cy.on("free", "node", () => {
+          setCurLayout(supportedSettings.layouts.PRESET);
+          if (unanimousEnabledRef.current) {
+            persistUnanimousPositions();
+          }
+        });
+
+        cy.on("click", "node", (event) => {
+          const node = event.target;
+          const currentGraphData = graphDataRef.current;
+          const clickedNode = (currentGraphData.nodes as ICustomNode[]).find(
+            (n: ICustomNode) => n.id === node.id()
+          );
+          if (!clickedNode) return;
+          drugs_ref.current = Object.entries(
+            currentGraphData.drugs as { [key: number]: Drug_Info }
+          )
+            .filter(([key]) => clickedNode?.drug?.includes(Number(key)))
+            .map(([key, value]) => ({ ...value, drug_id: Number(key) }));
+          setSelectedNode({ ...clickedNode } as ICustomNode);
+          setOpenPanel(true);
+        });
+      },
+      [actions, persistUnanimousPositions, handleCyViewport]
+    );
+
+    const createNodes = (elementsList: Array<any>, nodes: ICustomNode[]) => {
+      const baseSizes = computeNodeBaseSizeMap(nodes);
+      const activeColors = curNodeColorRef.current;
+      const sizeMultiplier = curNodeSizeRef.current;
+
+      nodes.forEach((node) => {
+        const baseSize = baseSizes.get(node.id) ?? 48;
+        const pieData = buildSeparatedPieAndBorderData(
+          node,
+          activeColors.pos,
+          activeColors.neg
+        );
+        const positive = isNodePositive(node);
+        const nodeColor =
+          node.signConsensus === "mixed"
+            ? "#f9931f"
+            : positive
+            ? activeColors.pos
+            : activeColors.neg;
+        elementsList.push({
+          data: {
+            id: node.id,
+            label: node.id,
+            color: nodeColor,
+            baseSize,
+            size: baseSize * sizeMultiplier,
+            positive,
+            linksWeights:
+              node.linksWeights === undefined ? 0 : node.linksWeights,
+            vectorValues: node.vectorValues,
+            activeVectors: node.activeVectors,
+            overlapCount: node.overlapCount,
+            signConsensus: node.signConsensus,
+            ...pieData,
+          },
+        });
       });
-      rafIdsRef.current.add(id);
-      return id;
     };
 
-    return () => {
-      isMountedRef.current = false;
-      // Cancel all pending frames CiSE may have queued
-      rafIdsRef.current.forEach((id) => originalCaf(id));
-      rafIdsRef.current.clear();
-      window.requestAnimationFrame = originalRaf;
-      window.cancelAnimationFrame = originalCaf;
+    const getLinkColor = (score: Number) => {
+      if (score === 1994) return "white";
+      if (score.valueOf() >= 0.95) return "black";
+      if (score.valueOf() >= 0.9) return "#101010";
+      if (score.valueOf() >= 0.8) return "#282828";
+      if (score.valueOf() >= 0.7) return "#383838";
+      if (score.valueOf() >= 0.6) return "#484848";
+      if (score.valueOf() >= 0.5) return "#585858";
+      if (score.valueOf() >= 0.4) return "#696969";
+      if (score.valueOf() >= 0.3) return "#888888";
+      return "white";
     };
-  }, []); // Only runs once on mount/unmount
 
-  const stopLayout = () => {
-    console.log("stopLayout");
-    console.log("cyRef.current", cyRef.current);
-    try{
-      const layout = layoutRef.current;
+    const createLinks = (elementsList: Array<any>, links: ICustomLink[]) => {
+      links.forEach((link) =>
+        elementsList.push({
+          data: {
+            source: link.source,
+            target: link.target,
+            label: `Edge from ${link.source} to ${link.target} `,
+            color: getLinkColor(link.score === undefined ? 1994 : link.score),
+            weight: link.score === undefined ? 1994 : link.score,
+          },
+        })
+      );
+    };
+
+    const applySavedGraph = useCallback(async () => {
+      const graphLayout = await get(clickedVector + "_layout");
+      if (graphLayout) {
+        applyOpacity(graphLayout.opacity);
+        applyNodeSize(graphLayout.nodeSize);
+        applyNodeColor("pos", graphLayout.color.pos);
+        applyNodeColor("neg", graphLayout.color.neg);
+        setCurNodeSize(graphLayout.nodeSize);
+
+        let layoutName = graphLayout.layout;
+        setCurLayout(layoutName as SupportedLayout);
+
+        const parsedPositions = Array.isArray(graphLayout.positions)
+          ? graphLayout.positions.reduce((positionsObj: any, node: any) => {
+              const nodeId = Object.keys(node)[0];
+              if (isSafeKey(nodeId)) {
+                safeSet(positionsObj, nodeId, node[nodeId]);
+              }
+              return positionsObj;
+            }, Object.create(null))
+          : graphLayout.positions;
+
+        setLayout((prev: any) => ({
+          ...prev,
+          name: supportedSettings.layouts.PRESET,
+          animate: true,
+          fit: true,
+          positions: parsedPositions,
+        }));
+        return true;
+      }
+      return false;
+    }, [clickedVector]);
+
+    const fetchData = useCallback(async () => {
+      try {
+        setIsLoading(true);
+        const newElements: any[] = [];
+        createNodes(newElements, graphDataRef.current.nodes);
+        createLinks(newElements, graphDataRef.current.links);
+        setElements(newElements);
+
+        if (unanimousEnabledRef.current) {
+          if (unanimousFittedFileName !== state.fileName) {
+            unanimousHasFitted = false;
+            unanimousSavedViewport = null;
+            unanimousFittedFileName = state.fileName;
+          }
+          const saved = await get("unanimous_layout");
+          const { positions, hadExisting, addedMissingCount } =
+            resolveUnanimousPositions(
+              graphDataRef.current.nodes,
+              graphDataRef.current.links,
+              saved?.positions ?? {}
+            );
+          if (hadExisting) {
+            const shouldFit = !unanimousHasFitted;
+            unanimousHasFitted = true;
+            setCurLayout(supportedSettings.layouts.PRESET);
+            setLayout((prev: any) => ({
+              ...prev,
+              name: supportedSettings.layouts.PRESET,
+              positions,
+              fit: shouldFit,
+              animate: false,
+            }));
+            if (addedMissingCount > 0) {
+              await set("unanimous_layout", {
+                ...(saved ?? {}),
+                positions,
+                layout: saved?.layout ?? curLayoutRef.current,
+                nodeSize: curNodeSizeRef.current,
+                opacity: myStyleRef.current[1].style.opacity,
+                color: curNodeColorRef.current,
+              });
+            }
+          } else {
+            unanimousHasFitted = true;
+            setLayout((prev: any) => ({
+              ...prev,
+              name: curLayoutRef.current,
+              positions: false,
+              fit: true,
+              animate: false,
+            }));
+          }
+        } else if ((await keys()).includes(clickedVector + "_layout")) {
+          await applySavedGraph();
+        } else {
+          setLayout((prev: any) => ({
+            ...prev,
+            name: curLayoutRef.current,
+            positions: false,
+            fit: true,
+          }));
+        }
+      } catch (error) {
+        console.error("Error loading graph data", error);
+      } finally {
+        setIsLoading(false);
+      }
+    }, [clickedVector, applySavedGraph]);
+
+    useEffect(() => {
+      let cancelled = false;
+      const run = async () => {
+        if (cancelled) return;
+        await fetchData();
+      };
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }, [graphData, clickedVector, unanimousLayoutEnabled, fetchData]);
+
+    useEffect(() => {
       const cy = cyRef.current;
+      if (!cy || cy.destroyed()) return;
 
-      // 1. Stop the layout FIRST and strip all its listeners
-      if (layout) {
-        layout.stop();
-        layout.removeAllListeners?.(); // cise layout extends EventEmitter
+      cy.off("viewport", handleCyViewport);
+      if (unanimousLayoutEnabled) {
+        cy.on("viewport", handleCyViewport);
       }
 
-      // 2. Stop ALL running animations on the cy instance
-      cy?.stop(true, true); // (clearQueue, jumpToEnd)
+      return () => {
+        if (!cy.destroyed()) {
+          cy.off("viewport", handleCyViewport);
+        }
+      };
+    }, [unanimousLayoutEnabled, isLoading, clickedVector, handleCyViewport]);
 
-      // 3. Only destroy cy AFTER layout is fully stopped
-      if (cy && !cy.destroyed()) {
-        cy.destroy();
-      }
-
-      layoutRef.current = null;
-      cyRef.current = null;
-    }
-    catch (error) {
-      console.error("Error stopping layout", error);
-    }
-  }
-  
-  {/* @ts-ignore */}
-  useImperativeHandle(ref, () => ({
-    fetchData,
-    applyLayout,
-    applyNodeSize,
-    applyOpacity,
-    applyNodeColor,
-    getGraphBlob,
-    layoutRender,
-    stopLayout,
-  }));
-
-  // right click menu
-  const contextMenuItems: MenuItem[] = [
-    {
-      label: 'Layout',
-      icon: faDiagramProject,
-      submenu: Object.values(supportedSettings.layouts).filter(option => option !== supportedSettings.layouts.PRESET).map((option) => ({ label: option, icon: faDiagramProject, onClick: () => {
-        setTimeout(() => {applyLayout(option, true)}, 100);
-      }}))
-    },
-    {
-      label: 'Link Opacity',
-      icon: faPencil,
-      submenu: Object.entries(supportedSettings.opacities).map(([key, value]) => ({ label: key, icon: faPencil, onClick: () => {applyOpacity(value)}}))
-    },
-    {
-      label: 'Node Size',
-      icon: faUpRightAndDownLeftFromCenter,
-      submenu: Object.entries(supportedSettings.nodeSizes).map(([key, value]) => ({ label: key, icon: value > 1 ? faUpRightAndDownLeftFromCenter: value < 1 ? faDownLeftAndUpRightToCenter : faExpand, onClick: () => {applyNodeSize(value)}}))
-    },
-    {
-      label: 'Node Color',
-      icon: faBrush,
-      submenu: [
-        {
-          label: 'positive',
-          icon: faPlus,
-          submenu: Object.entries(supportedSettings.nodeColors).map(([key, value]) => ({ label: key, icon: faBrush, onClick: () => {applyNodeColor('pos', value)}}))
-        },
-        {
-          label: 'negetive',
-          icon: faMinus,
-          submenu: Object.entries(supportedSettings.nodeColors).map(([key, value]) => ({ label: key, icon: faBrush, onClick: () => {applyNodeColor('neg', value)}}))
-        },
-      ]
-    },
-    {
-      label: 'Download',
-      icon: faDownload,
-      submenu: Object.values(supportedSettings.fileTypes).map((option) => ({ label: option, icon: faDownload, onClick: () => downloadGraph(option)}))
-    },
-    {label: showingSTRINGNames ? 'show original names' : 'show STRING names', icon: faEye, onClick: () => replaceNames()},
-    {label: 'save', icon: faFloppyDisk, onClick: () => {saveGraph()}},
-    {label: 'load', icon: faSpinner, onClick: () => {applyLayout(supportedSettings.layouts.PRESET, true)}},
-  ];
-
-  const replaceNames = async () => {
-    if (cyRef.current){
-      const nameStringMap: INamesStringMap | undefined = await get("namesStringMap");
-      if (!nameStringMap) return;
-      cyRef.current.nodes().forEach(function(node){
-        const newName = showingSTRINGNames ? node.id() : nameStringMap[node.id()].stringName + getMod(node.id());
-        node.data('label', newName);
-      })
-      setShowingSTRINGNames(!showingSTRINGNames);
-    }
-  }
-
-  const applyLayout = async (name: SupportedLayout, animate: boolean) => {
-    if (cyRef.current) {
-      if (name === supportedSettings.layouts.PRESET) {
-        if (!await applySavedGraph()) {
-          alert("there is no saved layout. \nto save a layout open the submenu and click 'save'");
+    const layoutRender = () => {
+      try {
+        if (
+          graphData.nodes.length === 0 &&
+          layout.name === supportedSettings.layouts.CISE
+        ) {
           return;
         }
+        const cy = cyRef.current;
+        if (!cy || cy.destroyed()) return;
+
+        const isPresetViewportRestore =
+          unanimousEnabledRef.current &&
+          layout.name === supportedSettings.layouts.PRESET &&
+          !layout.fit;
+
+        skipViewportSaveRef.current = isPresetViewportRestore;
+        try {
+          if (isPresetViewportRestore && unanimousSavedViewport) {
+            cy.viewport(unanimousSavedViewport);
+          }
+          layoutRef.current = cy.layout(layout);
+          if (layoutRef.current) {
+            layoutRef.current.run();
+          }
+        } finally {
+          skipViewportSaveRef.current = false;
+        }
+      } catch (error) {
+        console.error("Error applying layout", error);
+        actions.updateShowError({ showError: true });
       }
-      else if (name === supportedSettings.layouts.CISE && graphData.nodes.length === 0) {
-        console.log("no nodes and cise");
-        setTimeout(() => {
-          alertLoading();
-        }, 300);
-        return;
-      }
-      else{
-        setCurLayout(name);
-        setLayout({
-          ...layout,
-          name: name,
-          animate: animate,
-          fit: true,
+    };
+
+    useEffect(() => {
+      layoutRender();
+    }, [layout, curNodeSize, elements]);
+
+    const handleOnclickClosePanel = useCallback(() => {
+      setOpenPanel(false);
+    }, []);
+
+    const saveGraph = async () => {
+      try {
+        const nodePositions = cyRef.current?.nodes().map((node) => {
+          const positionObj = node.position();
+          return { [node.id()]: { x: positionObj.x, y: positionObj.y } };
         });
+
+        if (nodePositions === undefined) {
+          return false;
+        }
+
+        const graphLayout = {
+          positions: [...nodePositions],
+          elements: elements,
+          layout: curLayout,
+          nodeSize: curNodeSize,
+          opacity: myStyle[1].style.opacity,
+          color: curNodeColor,
+        };
+        set(clickedVector + "_layout", graphLayout);
+        return true;
+      } catch (error) {
+        console.error("Error saving node positions to IndexedDB", error);
       }
-    }
-  };
+      return false;
+    };
 
-const applyNodeColor = (nodeType: 'pos' | 'neg', color: SupportedNodeColor) => {
-  console.log("setting node color");
+    const getGraphBlob = (type: SupportedFileType) => {
+      const cy = cyRef.current;
+      if (cy) {
+        let blob: Blob;
+        switch (type) {
+          case supportedSettings.fileTypes.SVG:
+            blob = new Blob([cy.svg()], {
+              type: "image/svg+xml;charset=utf-8",
+            });
+            break;
+          case supportedSettings.fileTypes.PNG:
+            blob = cy.png({ output: "blob", full: true });
+            break;
+          case supportedSettings.fileTypes.JSON:
+            blob = new Blob([JSON.stringify(cy.json())], {
+              type: "application/json",
+            });
+            break;
+          default:
+            return null;
+        }
+        return blob;
+      }
+      return null;
+    };
 
-  cyRef.current?.nodes().forEach(function(node){
-    node.data('color', (node.data('positive') !== (nodeType === 'pos')) ? node.data('color') : color);
-  });
+    const downloadGraph = async (type: SupportedFileType) => {
+      const cy = cyRef.current;
+      if (cy) {
+        const blob = getGraphBlob(type);
+        if (!blob) return;
+        const baseName = sanitizeFilename(state.fileName.split(".")[0] || "graph");
+        const safeVectorName = sanitizeFilename(clickedVector.replace(/\|\|/g, "_"));
+        saveAs(blob, `${baseName}_${safeVectorName}.${type}`);
+      }
+    };
 
-  if (nodeType === 'pos') {
-    setCurNodeColor({
-      ...curNodeColor,
-      pos: color,
-    });
-  }
-  else{
-    setCurNodeColor({
-      ...curNodeColor,
-      neg: color,
-    });
-  }
-}
-const applyNodeSize = (size: SupportedNodeSize) => {
-  console.log("setting node size");
-  cyRef.current?.nodes().forEach(function(node){
-    node.data('size', (parseInt(node.data('size')) / curNodeSize) * size);
-  });
-  setCurNodeSize(size);
-}
-const applyOpacity = (op: SupportedOpacity) => {
-  console.log("setting opacity");
-  const newStyle = [myStyle[0], {...(myStyle[1])}];
-  newStyle[1].style.opacity = op;
-  setMyStyle(newStyle);
-}
+    useEffect(() => {
+      return () => {
+        isMountedRef.current = false;
+        rafIdsRef.current.forEach((id) => window.cancelAnimationFrame(id));
+        rafIdsRef.current.clear();
 
-return (
-  <div className="graph-container">
-    {isLoading ? (
-      <div>Loading...</div>
-    ) : (
-      <>
-        {openPanel && (
-          <Panel node={selectedNode} drugs={drugs_ref.current} organism={state.organism} onClickClose={handleOnclickClosePanel} />
+        const activeLayout = layoutRef.current;
+        const cy = cyRef.current;
+
+        if (activeLayout) {
+          activeLayout.stop();
+          activeLayout.removeAllListeners?.();
+          layoutRef.current = null;
+        }
+
+        cy?.stop(true, true);
+        cyRef.current = null;
+        initializedCyRef.current = null;
+        isMountedRef.current = true;
+      };
+    }, [clickedVector]);
+
+    useEffect(() => {
+      const originalRaf = window.requestAnimationFrame;
+      const originalCaf = window.cancelAnimationFrame;
+
+      window.requestAnimationFrame = (cb) => {
+        const id = originalRaf((timestamp) => {
+          rafIdsRef.current.delete(id);
+          if (isMountedRef.current) cb(timestamp);
+        });
+        rafIdsRef.current.add(id);
+        return id;
+      };
+
+      return () => {
+        isMountedRef.current = false;
+        rafIdsRef.current.forEach((id) => originalCaf(id));
+        rafIdsRef.current.clear();
+        window.requestAnimationFrame = originalRaf;
+        window.cancelAnimationFrame = originalCaf;
+      };
+    }, []);
+
+    const stopLayout = () => {
+      try {
+        const activeLayout = layoutRef.current;
+        const cy = cyRef.current;
+
+        if (activeLayout) {
+          activeLayout.stop();
+          activeLayout.removeAllListeners?.();
+        }
+
+        cy?.stop(true, true);
+
+        if (cy && !cy.destroyed()) {
+          cy.destroy();
+        }
+
+        layoutRef.current = null;
+        cyRef.current = null;
+        initializedCyRef.current = null;
+      } catch (error) {
+        console.error("Error stopping layout", error);
+      }
+    };
+
+    const replaceNames = async () => {
+      if (cyRef.current) {
+        const nameStringMap: INamesStringMap | undefined =
+          await get("namesStringMap");
+        if (!nameStringMap) return;
+        cyRef.current.nodes().forEach(function (node) {
+          const entry = safeGet(nameStringMap, node.id());
+          const newName = showingSTRINGNames || !entry
+            ? node.id()
+            : entry.stringName + getMod(node.id());
+          node.data("label", newName);
+        });
+        setShowingSTRINGNames(!showingSTRINGNames);
+      }
+    };
+
+    const applyLayout = async (name: SupportedLayout, animate: boolean) => {
+      if (cyRef.current) {
+        if (name === supportedSettings.layouts.PRESET) {
+          if (!(await applySavedGraph())) {
+            alert(
+              "there is no saved layout. \nto save a layout open the submenu and click 'save'"
+            );
+            return;
+          }
+        } else if (
+          name === supportedSettings.layouts.CISE &&
+          graphData.nodes.length === 0
+        ) {
+          setTimeout(() => {
+            alertLoading();
+          }, 300);
+          return;
+        } else {
+          setCurLayout(name);
+          setLayout({
+            ...layout,
+            name: name,
+            positions: false,
+            animate: animate,
+            fit: true,
+          });
+        }
+      }
+    };
+
+    const applyNodeColor = (
+      nodeType: "pos" | "neg",
+      color: SupportedNodeColor
+    ) => {
+      const nextColors =
+        nodeType === "pos"
+          ? { ...curNodeColorRef.current, pos: color }
+          : { ...curNodeColorRef.current, neg: color };
+
+      setCurNodeColor(nextColors);
+
+      cyRef.current?.nodes().forEach(function (node) {
+        const pieData = buildSeparatedPieAndBorderData(
+          {
+            id: node.id(),
+            vectorValues: node.data("vectorValues"),
+            activeVectors: node.data("activeVectors"),
+            overlapCount: node.data("overlapCount"),
+            signConsensus: node.data("signConsensus"),
+          } as ICustomNode,
+          nextColors.pos,
+          nextColors.neg
+        );
+        node.data(pieData);
+
+        if (node.data("signConsensus") === "mixed") {
+          node.data("color", "#f9931f");
+        } else if (
+          (node.data("positive") === true && nodeType === "pos") ||
+          (node.data("positive") === false && nodeType === "neg")
+        ) {
+          node.data("color", color);
+        }
+      });
+    };
+
+    const applyNodeSize = (size: SupportedNodeSize) => {
+      cyRef.current?.nodes().forEach(function (node) {
+        node.data("size", (node.data("baseSize") ?? 48) * size);
+      });
+      setCurNodeSize(size);
+    };
+
+    const applyOpacity = (op: SupportedOpacity) => {
+      const newStyle = [myStyle[0], { ...myStyle[1] }];
+      newStyle[1].style.opacity = op;
+      setMyStyle(newStyle);
+    };
+
+    /* @ts-ignore */
+    useImperativeHandle(ref, () => ({
+      fetchData,
+      applyLayout,
+      applyNodeSize,
+      applyOpacity,
+      applyNodeColor,
+      getGraphBlob,
+      layoutRender,
+      stopLayout,
+    }));
+
+    const contextMenuItems: MenuItem[] = [
+      {
+        label: "Layout",
+        icon: faDiagramProject,
+        submenu: Object.values(supportedSettings.layouts)
+          .filter((option) => option !== supportedSettings.layouts.PRESET)
+          .map((option) => ({
+            label: option,
+            icon: faDiagramProject,
+            onClick: () => {
+              setTimeout(() => {
+                applyLayout(option, true);
+              }, 100);
+            },
+          })),
+      },
+      {
+        label: "Link Opacity",
+        icon: faPencil,
+        submenu: Object.entries(supportedSettings.opacities).map(
+          ([key, value]) => ({
+            label: key,
+            icon: faPencil,
+            onClick: () => {
+              applyOpacity(value);
+            },
+          })
+        ),
+      },
+      {
+        label: "Node Size",
+        icon: faUpRightAndDownLeftFromCenter,
+        submenu: Object.entries(supportedSettings.nodeSizes).map(
+          ([key, value]) => ({
+            label: key,
+            icon:
+              value > 1
+                ? faUpRightAndDownLeftFromCenter
+                : value < 1
+                ? faDownLeftAndUpRightToCenter
+                : faExpand,
+            onClick: () => {
+              applyNodeSize(value);
+            },
+          })
+        ),
+      },
+      {
+        label: "Node Color",
+        icon: faBrush,
+        submenu: [
+          {
+            label: "positive",
+            icon: faPlus,
+            submenu: Object.entries(supportedSettings.nodeColors).map(
+              ([key, value]) => ({
+                label: key,
+                icon: faBrush,
+                onClick: () => {
+                  applyNodeColor("pos", value);
+                },
+              })
+            ),
+          },
+          {
+            label: "negetive",
+            icon: faMinus,
+            submenu: Object.entries(supportedSettings.nodeColors).map(
+              ([key, value]) => ({
+                label: key,
+                icon: faBrush,
+                onClick: () => {
+                  applyNodeColor("neg", value);
+                },
+              })
+            ),
+          },
+        ],
+      },
+      {
+        label: "Download",
+        icon: faDownload,
+        submenu: Object.values(supportedSettings.fileTypes).map((option) => ({
+          label: option,
+          icon: faDownload,
+          onClick: () => downloadGraph(option),
+        })),
+      },
+      {
+        label: showingSTRINGNames
+          ? "show original names"
+          : "show STRING names",
+        icon: faEye,
+        onClick: () => replaceNames(),
+      },
+      {
+        label: "save",
+        icon: faFloppyDisk,
+        onClick: () => {
+          saveGraph();
+        },
+      },
+      {
+        label: "load",
+        icon: faSpinner,
+        onClick: () => {
+          applyLayout(supportedSettings.layouts.PRESET, true);
+        },
+      },
+    ];
+
+    return (
+      <div className="graph-container">
+        {isLoading ? (
+          <div>Loading...</div>
+        ) : (
+          <>
+            {openPanel && (
+              <Panel
+                node={selectedNode}
+                drugs={drugs_ref.current}
+                organism={state.organism}
+                onClickClose={handleOnclickClosePanel}
+              />
+            )}
+            {openContextMenu && (
+              <ContextMenu
+                position={menuPosition}
+                depth={0}
+                items={contextMenuItems}
+              />
+            )}
+            <CytoscapeComponent
+              elements={elements}
+              layout={layout}
+              style={{ width: "100%", height: "100%" }}
+              stylesheet={myStyle}
+              cy={handleCyInit}
+              wheelSensitivity={0.1}
+            />
+          </>
         )}
-        {openContextMenu && (
-          <ContextMenu
-            position={menuPosition}
-            depth={0}
-            items={contextMenuItems}
-          />
-        )}
-        <CytoscapeComponent
-          elements={elements}
-          layout={layout}
-          style={{ width: "100%", height: "100%" }}
-          stylesheet={myStyle}
-          cy={handleCyInit}
-          wheelSensitivity={0.1}
-        />
-      </>
-    )}
-  </div>
+      </div>
+    );
+  }
 );
-});
-
 
 export default CytoscapejsComponentself;

@@ -1,167 +1,224 @@
-import { FC, useEffect, useRef, useState } from "react";
+import { FC, useEffect, useMemo, useRef, useState } from "react";
 import { AgGridReact } from "ag-grid-react";
-import { SortChangedEvent ,GridReadyEvent, ColDef } from 'ag-grid-community';
-// import "ag-grid-enterprise";
+import { SortChangedEvent, GridReadyEvent, ColDef } from "ag-grid-community";
 import "ag-grid-community/dist/styles/ag-grid.css";
 import "ag-grid-community/dist/styles/ag-theme-alpine.css";
 import "../styles/Table.css";
 import { ICustomGraphData, ICustomNode } from "../@types/graphs";
 import { useStateMachine } from "little-state-machine";
 import { updateSortTable } from "../common/UpdateActions";
+import {
+  formatCsvCell,
+  isSafeKey,
+  safeGet,
+  safeSet,
+  sanitizeFilename,
+} from "../common/safeObject";
 
 interface ColumnConfig {
-  value: (node: ICustomNode) => string | number;
+  field: string;
+  value: (node: ICustomNode) => string | number | null;
   type: "string" | "number";
   explanation: string;
-  flex: number;
   cellRenderer?: string;
 }
 
-const columns: { [key: string]: ColumnConfig } = {
-  "Original Name": {
+const basePrefixColumns: ColumnConfig[] = [
+  {
+    field: "Original Name",
     value: (node: ICustomNode) => String(node.id),
     type: "string",
     explanation: "The original name from the file you uploaded",
-    flex: 1
   },
-
-  "STRING Name": {
+  {
+    field: "STRING Name",
     value: (node: ICustomNode) => node.string_name ?? "",
     type: "string",
     explanation: "The matched name on STRING-db",
-    flex: 1
   },
+];
 
-  "Node Value": {
-    value: (node: ICustomNode) => node.size ?? 0,
-    type: "number",
-    explanation: "The value from the file you uploaded",
-    flex: 1
-  },
-
-  "Node Degree": {
+const baseSuffixColumns: ColumnConfig[] = [
+  {
+    field: "Node Degree",
     value: (node: ICustomNode) => node.links?.length ?? 0,
     type: "number",
     explanation: "The number of links to other nodes",
-    flex: 1
   },
-
-  "Weighted Node Degree": {
-    value: (node: ICustomNode) => node.linksWeights ? Number(node.linksWeights.toFixed(3)) : 0,
+  {
+    field: "Weighted Node Degree",
+    value: (node: ICustomNode) =>
+      node.linksWeights ? Number(node.linksWeights.toFixed(3)) : 0,
     type: "number",
     explanation: "The sum of the probability of the node connections",
-    flex: 1
   },
-
-  "Drugs": {
-    value: (node: ICustomNode) => node.drug.length !== 0 ? node.drug.map((d) => String(d)).join(", ") : "drug not found",
+  {
+    field: "Drugs",
+    value: (node: ICustomNode) =>
+      node.drug?.length
+        ? node.drug.map((d) => String(d)).join(", ")
+        : "drug not found",
     type: "string",
     explanation: "Drug targeting this node (see more in top bar)",
-    flex: 1,
     cellRenderer: "expandableCell",
   },
-
-  "Final Score": {
-    value: (node: ICustomNode) => node.linksWeights && node.size ? Number(((node.linksWeights + Math.abs(node.size)) / 2).toFixed(3)) : 0,
+  {
+    field: "Final Score",
+    value: (node: ICustomNode) =>
+      node.linksWeights && node.size
+        ? Number(((node.linksWeights + Math.abs(node.size)) / 2).toFixed(3))
+        : 0,
     type: "number",
-    explanation: "Final score-is calculated equally between the sum of the probability of the node connections and the nodes weight.",
-    flex: 1
-  }
-} as const;
+    explanation:
+      "Final score-is calculated equally between the sum of the probability of the node connections and the nodes weight.",
+  },
+];
 
-type columnsKey = keyof typeof columns;
-type row = {
-  [K in columnsKey]: typeof columns[K]["type"] extends "number" ? number : string;
-};
+type DynamicRow = Record<string, string | number | null>;
 
-const TableComponent: FC<{data: ICustomGraphData, clickedVector: String}> = ({ data, clickedVector }) => {
-  const { state, actions } = useStateMachine({updateSortTable});
-  const [rowData, setRowData] = useState<row[]>([]);
-  const initialExplanation = "click on a cell to read information about it"
-  const [explanation, setExplanation] = useState(initialExplanation)
+const TableComponent: FC<{
+  data: ICustomGraphData;
+  clickedVector: String;
+  selectedVectors?: string[];
+}> = ({ data, clickedVector, selectedVectors }) => {
+  const { state, actions } = useStateMachine({ updateSortTable });
+  const [rowData, setRowData] = useState<DynamicRow[]>([]);
+  const initialExplanation = "click on a cell to read information about it";
+  const [explanation, setExplanation] = useState(initialExplanation);
   const gridRef = useRef<AgGridReact>(null);
-  const [columnDefs] = useState<ColDef[]>(
-    Object.entries(columns).map(([key, col]) => ({
-      field: key,
-      cellRenderer: col.cellRenderer,
-      wrapText: true,        // REQUIRED
-      autoHeight: true,      // REQUIRED
-    }))
+
+  const effectiveVectors = useMemo(
+    () =>
+      selectedVectors && selectedVectors.length > 0
+        ? selectedVectors
+        : [String(clickedVector)],
+    [selectedVectors, clickedVector]
   );
 
-  const updateExplanationText = (cellColumn?:string)=>{
-    const cellColumnKey = cellColumn as columnsKey;
-    if (cellColumnKey && columns[cellColumnKey]) {
-      setExplanation(columns[cellColumnKey].explanation);
+  const { activeColumns, columnDefs, explanationMap } = useMemo(() => {
+    const isSuperposed = effectiveVectors.length >= 2;
+    const middleColumns: ColumnConfig[] = isSuperposed
+      ? [
+          {
+            field: "Overlap Count",
+            value: (node: ICustomNode) =>
+              node.overlapCount ?? node.activeVectors?.length ?? 0,
+            type: "number",
+            explanation:
+              "Number of selected vectors in which this protein passes thresholds",
+          },
+          {
+            field: "Sign Consensus",
+            value: (node: ICustomNode) => node.signConsensus ?? "",
+            type: "string",
+            explanation:
+              "Sign agreement across active vectors (positive, negative, or mixed)",
+          },
+          ...effectiveVectors.filter(isSafeKey).map(
+            (vec): ColumnConfig => ({
+              field: vec,
+              value: (node: ICustomNode) =>
+                safeGet(node.vectorValues, vec)?.value ?? null,
+              type: "number",
+              explanation: `Normalized value for vector ${vec}`,
+            })
+          ),
+        ]
+      : [
+          {
+            field: "Node Value",
+            value: (node: ICustomNode) => node.size ?? 0,
+            type: "number",
+            explanation: "The value from the file you uploaded",
+          },
+        ];
+
+    const cols = [...basePrefixColumns, ...middleColumns, ...baseSuffixColumns];
+    const defs: ColDef[] = cols.map((col) => ({
+      field: col.field,
+      cellRenderer: col.cellRenderer,
+      wrapText: true,
+      autoHeight: true,
+    }));
+    const expMap: Record<string, string> = Object.create(null);
+    for (const col of cols) {
+      safeSet(expMap, col.field, col.explanation);
+    }
+    return { activeColumns: cols, columnDefs: defs, explanationMap: expMap };
+  }, [effectiveVectors]);
+
+  const updateExplanationText = (cellColumn?: string) => {
+    const text = cellColumn ? safeGet(explanationMap, cellColumn) : undefined;
+    if (text) {
+      setExplanation(text);
     } else {
       setExplanation(initialExplanation);
     }
-  }
-
-  function buildRow(node: any): row {
-    return Object.fromEntries(
-      Object.entries(columns).map(([key, col]) => [
-        key,
-        col.value(node),
-      ])
-    ) as row;
-}
+  };
 
   useEffect(() => {
-    data.nodes.forEach((node) => {
-      const row = buildRow(node);
-      setRowData((prev) => [...prev, row]);
-    });
-  }, [data.nodes]);
+    setRowData(
+      data.nodes.map((node) => {
+        const row: DynamicRow = Object.create(null);
+        for (const col of activeColumns) {
+          safeSet(row, col.field, col.value(node));
+        }
+        return row;
+      })
+    );
+  }, [data.nodes, activeColumns]);
 
-  // enable sorting on all columns by default
   const defaultColDef = {
     sortable: true,
   };
 
-
   const onSortChanged = (e: SortChangedEvent) => {
-    if(e.columnApi){
-
-      const sortState = e.columnApi.getColumnState()
-      console.log(sortState);
-      if(sortState !== undefined)
+    if (e.columnApi) {
+      const sortState = e.columnApi.getColumnState();
+      if (sortState !== undefined) {
         actions.updateSortTable({ sortTable: sortState });
+      }
     }
-  }
+  };
+
   const onGridReady = (e: GridReadyEvent) => {
-    console.log("onGridReady\n");
-    e.columnApi.applyColumnState({state : state.sortTable});
+    e.columnApi.applyColumnState({ state: state.sortTable });
     e.api.sizeColumnsToFit();
   };
 
   const downloadTable = () => {
-    const columns_names: string[] = Object.keys(columns);
-    const csv = columns_names.join(",") + "\n" + rowData.map((row) => {
-      row["Drugs"] = "\"" + row["Drugs"] + "\"";
-      return Object.values(row).join(",")
-    }).join("\n");
+    const fields = columnDefs
+      .map((c) => c.field)
+      .filter((f): f is string => Boolean(f) && isSafeKey(f));
+    const headerLine = fields.map((field) => formatCsvCell(field)).join(",");
+    const lines = rowData.map((row) =>
+      fields.map((field) => formatCsvCell(safeGet(row, field))).join(",")
+    );
+    const csv = headerLine + "\n" + lines.join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "table_" + clickedVector + ".csv";
+    const safeVectorName = sanitizeFilename(
+      String(clickedVector).replace(/\|\|/g, "_")
+    );
+    link.download = `table_${safeVectorName}.csv`;
     link.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
     <div className="ag-theme-alpine table-container">
       <div className="Top-Table-Components">
         <div className="DownloadBtnContainer">
-          <button 
-            className="btn btn--outline" 
-            onClick={() => downloadTable()}>
-              Download
+          <button
+            className="btn btn--outline"
+            onClick={() => downloadTable()}
+          >
+            Download
           </button>
         </div>
-        <div className="cell-explanation">
-          {explanation}
-        </div>
+        <div className="cell-explanation">{explanation}</div>
       </div>
       <AgGridReact
         ref={gridRef}
@@ -180,13 +237,9 @@ const TableComponent: FC<{data: ICustomGraphData, clickedVector: String}> = ({ d
   );
 };
 
-
 const TwoLineCell = (props: any) => {
   return (
-    <div
-      className="two-line-cell"
-      title={props.value}
-    >
+    <div className="two-line-cell" title={props.value}>
       {props.value}
     </div>
   );

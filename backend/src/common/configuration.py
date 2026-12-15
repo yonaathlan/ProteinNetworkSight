@@ -27,6 +27,12 @@ class PostgresDB:
         try:
             yield con.cursor()
             con.commit()
+        except Exception:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self.pool.putconn(con)
 
@@ -38,6 +44,12 @@ class PostgresDB:
         try:
             yield con
             con.commit()
+        except Exception:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self.pool.putconn(con)
 

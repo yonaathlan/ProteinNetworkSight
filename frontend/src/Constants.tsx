@@ -1,6 +1,7 @@
 import { threshMap } from "./@types/global";
 
-export const MAX_LINES_PER_FILE = 5000;
+export const MAX_LINES_PER_FILE = 1000000;
+export const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
 export const MAX_NODES_PER_GRAPH = 500;
 
 export const NO_STRING_ID = -1;

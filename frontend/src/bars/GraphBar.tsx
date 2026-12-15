@@ -1,4 +1,4 @@
-import { FC, useState } from "react";
+import { FC, useEffect, useState } from "react";
 import { IGraphBarProps } from "../@types/props";
 import "../styles/GraphBar.css";
 import "../styles/FileDetails.css";
@@ -13,11 +13,20 @@ const GraphBar: FC<IGraphBarProps> = ({
   alternativeNames,
   thresholds,
   setThresholds,
+  selectedVectors,
+  editingVector,
+  onChangeEditingVector,
+  unanimousLayout,
+  onToggleUnanimousLayout,
 }) => {
   const [tempThreashold, setTempThresholds] = useState<threshMap>({
     pos: thresholds.pos,
     neg: thresholds.neg,
   });
+
+  useEffect(() => {
+    setTempThresholds({ pos: thresholds.pos, neg: thresholds.neg });
+  }, [thresholds.pos, thresholds.neg]);
 
   const setPos = (posValue: number) => {
     setTempThresholds((curr: threshMap) => {
@@ -32,10 +41,18 @@ const GraphBar: FC<IGraphBarProps> = ({
   };
 
   const btnSubmitThresholds = () => {
-    if (tempThreashold.pos !== thresholds.pos || tempThreashold.neg !== thresholds.neg){
-      setThresholds(tempThreashold);
+    if (
+      !Number.isFinite(tempThreashold.pos) ||
+      !Number.isFinite(tempThreashold.neg) ||
+      tempThreashold.pos < 0 ||
+      tempThreashold.neg > 0
+    ) {
+      alert("Thresholds must satisfy negative <= 0 <= positive.");
+      return;
     }
-    else{
+    if (tempThreashold.pos !== thresholds.pos || tempThreashold.neg !== thresholds.neg) {
+      setThresholds(tempThreashold);
+    } else {
       alert("no changes detected");
     }
   };
@@ -43,46 +60,68 @@ const GraphBar: FC<IGraphBarProps> = ({
   return (
     <div className="graphbar-container">
       <div className="btns-row">
-        <div className="btns-container">
+        <div className="btns-container" style={{ alignItems: "center", gap: "6px" }}>
           <button
             className="btn btn--outline btn--wide"
             onClick={() => setOpenTable(!openTable)}
           >
             {openTable ? "Show as graph" : "Show as Table"}
           </button>
+          {onToggleUnanimousLayout && (
+            <button
+              type="button"
+              className={`btn btn--small ${unanimousLayout ? "btn--primary" : "btn--outline"}`}
+              style={{ width: "auto", padding: "0 10px", whiteSpace: "nowrap" }}
+              onClick={onToggleUnanimousLayout}
+            >
+              Unanimous Layout: {unanimousLayout ? "ON" : "OFF"}
+            </button>
+          )}
         </div>
-        {/* <h1 className="title">{clickedVector}</h1> */}
         <div className="graph-info">
           Nodes: {nodesNum}, Links: {linksNum}
           {CollapseSection({
             label: "Missing Nodes",
             children: missingNodes.map((node) => (
-              <div key={node.orgName + node.value}>
-                {`${node.orgName}(${node.value.toFixed(3)})`}
+              <div key={node.orgName}>
+                {node.vectors?.length
+                  ? `${node.orgName} (${node.vectors.join(", ")})`
+                  : `${node.orgName}(${node.value.toFixed(3)})`}
               </div>
             )),
-          })
-          }
+          })}
           {CollapseSection({
-            // label: "Putative Identifiers",
             label: "Nodes Worth Reviewing",
             children: alternativeNames.map(([orgName, stringName]) => (
               <div key={orgName}>
                 {`${orgName}(${stringName})`}
               </div>
             )),
-          })
-          }
+          })}
         </div>
         <div className="threashold-row">
+          {selectedVectors && selectedVectors.length > 1 && onChangeEditingVector && (
+            <select
+              aria-label="Vector threshold target"
+              value={editingVector ?? selectedVectors[0]}
+              onChange={(e) => onChangeEditingVector(e.target.value)}
+              className="text-input"
+              style={{ width: "auto", height: "38px", marginTop: 0, marginRight: "6px" }}
+            >
+              {selectedVectors.map((vec) => (
+                <option key={vec} value={vec}>
+                  {vec}
+                </option>
+              ))}
+            </select>
+          )}
           <label className="thresholdTitle" htmlFor="positiveThreshold">P. Threshold: </label>
           <input
             id="positiveThreshold"
             type="number"
-            step="0.01"
+            step="any"
             className="text-input"
             min={0}
-            max={1}
             value={tempThreashold.pos}
             required
             onChange={(e) => setPos(Number(e.target.value))}
@@ -92,9 +131,8 @@ const GraphBar: FC<IGraphBarProps> = ({
           <input
             id="negativeThreshold"
             type="number"
-            step="0.01"
+            step="any"
             className="text-input"
-            min={-1}
             max={0}
             value={tempThreashold.neg}
             required
@@ -122,7 +160,6 @@ function CollapseSection({ label, children }: CollapseSectionProps) {
 
   return (
     <div style={{ position: "relative", marginLeft: "2px" }}>
-      {/* Header */}
       <button
         onClick={() => setOpen(!open)}
         style={{
@@ -138,7 +175,6 @@ function CollapseSection({ label, children }: CollapseSectionProps) {
         {open ? "▼" : "▶"} {label}
       </button>
 
-      {/* Floating panel */}
       {open && (
         <div
           style={{
@@ -153,7 +189,7 @@ function CollapseSection({ label, children }: CollapseSectionProps) {
             borderRadius: 6,
             padding: 10,
             marginTop: 4,
-            zIndex: 1000, // ensures it sits above the graph
+            zIndex: 1000,
             boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
           }}
         >

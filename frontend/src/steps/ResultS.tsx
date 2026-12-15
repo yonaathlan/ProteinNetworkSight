@@ -1,31 +1,44 @@
-import React from "react";
-import { FC, useEffect, useState } from "react";
+import React, { FC, useEffect, useRef, useState } from "react";
 import { GraphDataMem, ICustomGraphData } from "../@types/graphs";
 import VectorsButtons from "../bars/VectorsButtons";
 import LoadingComponent from "../components/Loading";
 import GraphBar from "../bars/GraphBar";
 import TableComponent from "../components/Table";
 import { useStateMachine } from "little-state-machine";
-import { updateIsLoading, updateShowError, updateThresholds, updateTooManyModal } from "../common/UpdateActions";
+import {
+  updateIsLoading,
+  updateShowError,
+  updateThresholds,
+  updateTooManyModal,
+} from "../common/UpdateActions";
 import "../styles/Result.css";
 import ErrorScreen from "../components/ErrorScreen";
 import CytoscapejsComponentself from "../components/Cytoscapejs";
-import { set, update } from 'idb-keyval';
+import { update } from "idb-keyval";
 import { threshMap, Missing } from "../@types/global";
 import { graphRef, IStepProps } from "../@types/props";
 import TooManyPopUp from "../components/tooManyPopUp";
-
-import { getGraphOfVector } from "../common/Helpers";
+import { getGraphOfVector, getSuperposedGraph } from "../common/Helpers";
+import { getSuperpositionKey } from "../common/superposition";
+import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
 
 const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const { state, actions } = useStateMachine({
     updateIsLoading,
     updateShowError,
     updateThresholds,
-    updateTooManyModal
+    updateTooManyModal,
   });
 
-  const [clickedVector, setClickedVector] = useState<string>(state.vectorsHeaders[0]);
+  const [selectedVectors, setSelectedVectors] = useState<string[]>(() =>
+    state.vectorsHeaders.length > 0 ? [state.vectorsHeaders[0]] : []
+  );
+  const [superposeMode, setSuperposeMode] = useState<boolean>(false);
+  const [editingVector, setEditingVector] = useState<string>(
+    state.vectorsHeaders[0] ?? ""
+  );
+  const [unanimousLayout, setUnanimousLayout] = useState<boolean>(false);
+
   const [graphData, setGraphData] = useState<ICustomGraphData>({
     nodes: [],
     links: [],
@@ -33,43 +46,62 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   });
 
   const [missingNodes, setMissingNodes] = useState<Missing>([]);
-  const [alternativeNames, setAlternativeNames] = useState<[string, string][]>([]);
+  const [alternativeNames, setAlternativeNames] = useState<[string, string][]>(
+    []
+  );
   const [openTable, setOpenTable] = useState<boolean>(false);
-  const [thresholds, setThresholds] = useState<threshMap>({
-    pos: state.thresholds[clickedVector].pos,
-    neg: state.thresholds[clickedVector].neg,
-  });
 
-  const [currGraphRef, setCurrGraphRef] = useState<graphRef>(React.createRef<graphRef>() as graphRef);
+  const activeEditVec = editingVector || selectedVectors[0] || "";
+  const initialThresh = safeGet(state.thresholds, activeEditVec);
+  const [thresholds, setThresholds] = useState<threshMap>(() => ({
+    pos: initialThresh?.pos ?? 0.08,
+    neg: initialThresh?.neg ?? -0.08,
+  }));
+
+  const [currGraphRef] = useState<graphRef>(
+    React.createRef<graphRef>() as graphRef
+  );
+  const [error, setError] = useState(false);
+  const latestRequestKeyRef = useRef<string>("");
+
+  const activeKey = getSuperpositionKey(selectedVectors);
 
   useEffect(() => {
-    setClickedVector(state.vectorsHeaders[0]);
+    setSelectedVectors((prev) => {
+      const next =
+        state.vectorsHeaders.length > 0 ? [state.vectorsHeaders[0]] : [];
+      if (
+        prev.length === next.length &&
+        prev.every((v, idx) => v === next[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+    setSuperposeMode(false);
+    setEditingVector(state.vectorsHeaders[0] ?? "");
   }, [state.fileName, state.vectorsHeaders]);
 
-  const [error, setError] = useState(false);
-
   useEffect(() => {
-    if (!clickedVector) return;
-    setThresholds({
-      pos: state.thresholds[clickedVector].pos,
-      neg:  state.thresholds[clickedVector].neg,
-    });
-    getGraphData(clickedVector);
-  }, [clickedVector, state.thresholds]);
-
-  useEffect(() => {
-    if ( thresholds.pos !== state.thresholds[clickedVector].pos || thresholds.neg !== state.thresholds[clickedVector].neg) {
-      actions.updateThresholds({ 
-        thresholds: {
-          ...state.thresholds,
-          [clickedVector]: {
-            pos: thresholds.pos,
-            neg: thresholds.neg
-          }
-        }
-      });
+    if (selectedVectors.length > 0 && !selectedVectors.includes(editingVector)) {
+      setEditingVector(selectedVectors[0]);
     }
-  }, [thresholds]);
+  }, [selectedVectors, editingVector]);
+
+  useEffect(() => {
+    const targetVec = editingVector || selectedVectors[0];
+    const targetThresh = targetVec ? safeGet(state.thresholds, targetVec) : undefined;
+    if (!targetThresh) return;
+    setThresholds({
+      pos: targetThresh.pos,
+      neg: targetThresh.neg,
+    });
+  }, [editingVector, selectedVectors, state.thresholds]);
+
+  useEffect(() => {
+    if (selectedVectors.length === 0) return;
+    getGraphData(selectedVectors);
+  }, [selectedVectors, state.thresholds, state.scoreThreshold]);
 
   const handleError = (err: string) => {
     console.log("error in makePostRequest", err);
@@ -77,18 +109,68 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     actions.updateIsLoading({ isLoading: false });
   };
 
-  const getGraphData = (vector: string) => {
-    console.log("getting graph data for vector: ", vector);
+  const getGraphData = (vectors: string[]) => {
+    const targetKey = getSuperpositionKey(vectors);
+    if (!targetKey) return;
+
+    latestRequestKeyRef.current = targetKey;
     setError(false);
     actions.updateIsLoading({ isLoading: true });
 
-    getGraphOfVector(vector, state.thresholds[vector], state.scoreThreshold, state.tooManyModal[vector] < 0, handleJsonGraphData, handleError).then((res) => {
+    const handleJsonGraphData = (jsonString: string) => {
+      const tempGraphData: ICustomGraphData = JSON.parse(jsonString);
+      update(targetKey + "_graph", (oldValue) => ({
+        ...oldValue,
+        graphData: tempGraphData,
+      }));
+      if (latestRequestKeyRef.current !== targetKey) return;
+      setGraphData(tempGraphData);
+      actions.updateIsLoading({ isLoading: false });
+    };
+
+    const ignoreMissing = (safeGet(state.tooManyModal, targetKey) ?? 0) < 0;
+
+    const promise =
+      vectors.length === 1
+        ? getGraphOfVector(
+            vectors[0],
+            safeGet(state.thresholds, vectors[0]) ?? thresholds,
+            state.scoreThreshold,
+            ignoreMissing,
+            handleJsonGraphData,
+            handleError,
+            safeGet(state.normalization, vectors[0]) ?? "none",
+            safeGet(state.normalizationParams, vectors[0])
+          )
+        : getSuperposedGraph(
+            vectors,
+            state.thresholds,
+            state.normalization ?? {},
+            state.normalizationParams ?? {},
+            state.scoreThreshold,
+            ignoreMissing,
+            handleJsonGraphData,
+            handleError
+          );
+
+    promise.then((res) => {
+      if (latestRequestKeyRef.current !== targetKey) return;
       if (typeof res === "number") {
-        actions.updateTooManyModal({ tooManyModal: {...state.tooManyModal, [vector]: res }});
+        const nextModal: { [key: string]: number } = Object.create(null);
+        for (const k of Object.keys(state.tooManyModal)) {
+          if (isSafeKey(k)) {
+            safeSet(nextModal, k, state.tooManyModal[k]);
+          }
+        }
+        if (isSafeKey(targetKey)) {
+          safeSet(nextModal, targetKey, res);
+        }
+        actions.updateTooManyModal({
+          tooManyModal: nextModal,
+        });
         return;
       }
       res = res as GraphDataMem;
-
       setMissingNodes(res.missingNodes);
       setAlternativeNames(res.alternatives);
 
@@ -99,42 +181,77 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     });
   };
 
-  const handleJsonGraphData = (jsonString: string) => {
-    const tempGraphData: ICustomGraphData = JSON.parse(jsonString);
-    setGraphData(tempGraphData);
-    update(clickedVector + "_graph", (oldValue) => {
-      return {
-        ...oldValue,
-        graphData: tempGraphData,
-      };
+  const handleToggleVector = (vector: string) => {
+    currGraphRef.current?.stopLayout();
+    if (!superposeMode) {
+      setSelectedVectors([vector]);
+      setEditingVector(vector);
+      return;
+    }
+    setSelectedVectors((prev) => {
+      if (prev.includes(vector)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((v) => v !== vector);
+      }
+      return [...prev, vector];
     });
-    console.log("graph data: ", tempGraphData);
-    actions.updateIsLoading({ isLoading: false });
   };
 
-  const setClickedVectorWrapper = (vector: string) => {
+  const handleToggleSuperposeMode = () => {
     currGraphRef.current?.stopLayout();
-    setClickedVector(vector);
-    
-  }
+    setSuperposeMode((prev) => {
+      const next = !prev;
+      if (!next && selectedVectors.length > 1) {
+        setSelectedVectors([selectedVectors[0]]);
+      } else if (next) {
+        setUnanimousLayout(true);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllVectors = () => {
+    currGraphRef.current?.stopLayout();
+    if (state.vectorsHeaders.length > 0) {
+      setSelectedVectors([...state.vectorsHeaders]);
+    }
+  };
 
   const setOpenTableWrapper = (open: boolean) => {
     currGraphRef.current?.stopLayout();
     setOpenTable(open);
   };
 
-  const setThresholdsWrapper = (thresholds: threshMap) => {
+  const setThresholdsWrapper = (nextThresholds: threshMap) => {
     currGraphRef.current?.stopLayout();
-    setThresholds(thresholds);
-  }
+    const targetVec = editingVector || selectedVectors[0];
+    if (!targetVec || !isSafeKey(targetVec)) return;
+    setThresholds(nextThresholds);
+    const updatedThresholds: { [key: string]: threshMap } = Object.create(null);
+    for (const k of Object.keys(state.thresholds)) {
+      if (isSafeKey(k)) {
+        safeSet(updatedThresholds, k, state.thresholds[k]);
+      }
+    }
+    safeSet(updatedThresholds, targetVec, {
+      pos: nextThresholds.pos,
+      neg: nextThresholds.neg,
+    });
+    actions.updateThresholds({
+      thresholds: updatedThresholds,
+    });
+  };
 
   return (
     <div className="result-container">
       <div className="vector-bar">
         <VectorsButtons
           vectorsValues={state.vectorsHeaders}
-          setClickedVector={setClickedVectorWrapper}
-          clickedVector={clickedVector}
+          selectedVectors={selectedVectors}
+          superposeMode={superposeMode}
+          onToggleVector={handleToggleVector}
+          onToggleSuperposeMode={handleToggleSuperposeMode}
+          onSelectAll={handleSelectAllVectors}
         />
       </div>
       {state.isLoading ? (
@@ -151,15 +268,30 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
               alternativeNames={alternativeNames}
               thresholds={thresholds}
               setThresholds={setThresholdsWrapper}
+              selectedVectors={selectedVectors}
+              editingVector={editingVector}
+              onChangeEditingVector={setEditingVector}
+              unanimousLayout={unanimousLayout}
+              onToggleUnanimousLayout={() =>
+                setUnanimousLayout((prev) => !prev)
+              }
             />
           </div>
           <div className="graph-canvas">
             {error && <ErrorScreen />}
-            {!error && openTable && <TableComponent data={graphData} clickedVector={clickedVector} />}
+            {!error && openTable && (
+              <TableComponent
+                data={graphData}
+                clickedVector={activeKey}
+                selectedVectors={selectedVectors}
+              />
+            )}
             {!error && !openTable && (
               <CytoscapejsComponentself
                 graphData={graphData}
-                clickedVector={clickedVector}
+                clickedVector={activeKey}
+                selectedVectors={selectedVectors}
+                unanimousLayoutEnabled={unanimousLayout}
                 alertLoading={() => {}}
                 ref={currGraphRef}
               />
@@ -167,11 +299,14 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           </div>
         </div>
       )}
-      {state.tooManyModal[clickedVector] > 0 && (<TooManyPopUp
-        clickedVector={clickedVector}
-        thresholds={thresholds}
-        specifyVector={false}
-      />)}
+      {(safeGet(state.tooManyModal, activeKey) ?? 0) > 0 && (
+        <TooManyPopUp
+          clickedVector={activeKey}
+          thresholds={thresholds}
+          selectedVectors={selectedVectors}
+          specifyVector={selectedVectors.length > 1}
+        />
+      )}
     </div>
   );
 };

@@ -1,4 +1,13 @@
 import type { NodeObject, LinkObject, GraphData } from "react-force-graph-3d";
+import type { Missing } from "./global";
+
+export type SignConsensus = "positive" | "negative" | "mixed";
+
+export interface VectorValueEntry {
+  value: number;
+  rawValue?: number;
+  sign: 1 | -1 | 0;
+}
 
 export interface ICustomNode extends NodeObject {
   id: string;
@@ -9,6 +18,10 @@ export interface ICustomNode extends NodeObject {
   drug: number[];
   links: string[];
   linksWeights: number;
+  vectorValues?: { [vector: string]: VectorValueEntry };
+  activeVectors?: string[];
+  overlapCount?: number;
+  signConsensus?: SignConsensus;
 }
 
 interface drug {

@@ -62,6 +62,8 @@ export interface IPanelProps {
 export interface IGraphProps {
   graphData: ICustomGraphData;
   clickedVector: string;
+  selectedVectors?: string[];
+  unanimousLayoutEnabled?: boolean;
   alertLoading: () => void;
 }
 
@@ -76,8 +78,11 @@ export interface IButtonsProps{
 
 export interface IVectorsButtonsProp {
   vectorsValues: string[];
-  setClickedVector: (vector: string) => void;
-  clickedVector: string;
+  selectedVectors: string[];
+  superposeMode: boolean;
+  onToggleVector: (vector: string) => void;
+  onToggleSuperposeMode: () => void;
+  onSelectAll?: () => void;
 }
 
 export interface IGraphBarProps {
@@ -89,6 +94,11 @@ export interface IGraphBarProps {
   alternativeNames: [string, string][];
   thresholds: threshMap;
   setThresholds: (thresholds: threshMap) => void;
+  selectedVectors?: string[];
+  editingVector?: string;
+  onChangeEditingVector?: (vector: string) => void;
+  unanimousLayout?: boolean;
+  onToggleUnanimousLayout?: () => void;
 }
 
 export interface ISwitchableProps {

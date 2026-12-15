@@ -112,8 +112,38 @@ const Panel: FC<IPanelProps> = ({ node, drugs, organism, onClickClose }) => {
         </p>
         <p className="paragraph-style">
           <span className="panel-container-span">Final Score:</span>
-          {node && node.size / 2 + node.linksWeights / 2}
+          {node && Number.isFinite(node.linksWeights) && Number.isFinite(node.size)
+            ? Number(((node.linksWeights + Math.abs(node.size)) / 2).toFixed(3))
+            : "N/A"}
         </p>
+        {node?.vectorValues && (
+          <div className="paragraph-style">
+            <p>
+              <span className="panel-container-span">Overlap Count:</span>
+              {node.overlapCount}
+            </p>
+            <p>
+              <span className="panel-container-span">Sign Consensus:</span>
+              {node.signConsensus}
+            </p>
+            <span className="panel-container-span">Vector Breakdown:</span>
+            <ul>
+              {Object.entries(node.vectorValues).map(([vec, entry]) => (
+                <li key={vec}>
+                  {vec}:{" "}
+                  {Number.isFinite(entry.value)
+                    ? entry.value.toFixed(4)
+                    : "N/A"}{" "}
+                  (raw:{" "}
+                  {entry.rawValue !== undefined && Number.isFinite(entry.rawValue)
+                    ? entry.rawValue.toFixed(4)
+                    : "N/A"}
+                  )
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <p className="paragraph-style">
           <span className="panel-container-span">Info:</span> {node?.info}
         </p>

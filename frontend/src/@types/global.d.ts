@@ -20,6 +20,19 @@ export interface IVectorsValues {
   [key: string]: number[];
 }
 
+export type NormalizationMethod = "none" | "minmax" | "zscore";
+
+export interface NormalizationParamsSignature {
+  method: NormalizationMethod;
+  maxAbs: number;
+  mean: number;
+  std: number;
+}
+
+export interface NormalizationParams extends NormalizationParamsSignature {
+  zeroVariance: boolean;
+}
+
 declare module "little-state-machine" {
   interface GlobalState {
     fileName: string;
@@ -37,17 +50,21 @@ declare module "little-state-machine" {
     thresholds:{[x: string]: threshMap;}
     tooManyModal:{[x: string]: number;}
     sortTable:Array<ColumnState>;
+    normalization: { [vector: string]: NormalizationMethod };
+    normalizationParams: { [vector: string]: NormalizationParams };
+    zeroVarianceVectors: string[];
   }
 };
 
-type threshMap = {
+export type threshMap = {
   pos: number;
   neg: number;
 };
 
-type MissingItem = {
+export type MissingItem = {
   orgName: string;
   value: number;
+  vectors?: string[];
 };
 
-type Missing = MissingItem[];
+export type Missing = MissingItem[];

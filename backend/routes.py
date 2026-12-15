@@ -1,12 +1,20 @@
-from flask import Flask, request
+from flask import Flask, request, jsonify
 from src.validate import cal_string_id
-from src.graph_data import clean_data, build_Network
+from src.graph_data import (
+    clean_data,
+    clean_superposed_data,
+    build_Network,
+    _parse_finite_float,
+    _parse_score_thresh,
+    validate_superpose_vectors,
+)
 from src.organism_list import get_organism_list
 from src.names import cal_string_suggestions
 from src.common.configuration import pgdb
 from flask_cors import CORS, cross_origin
 from io import StringIO
 import json
+import math
 # import logging
 
 # logging.basicConfig(
@@ -22,6 +30,10 @@ cors = CORS(app, resources={r"/api/": {"origins": "*"}})
 app.config['CORS_HEADERS'] = 'Content-Type'
 app.config['EXECUTOR_TYPE'] = 'thread'
 app.config['EXECUTOR_MAX_WORKERS'] = 6
+app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
+
+MAX_PROTEINS_PER_REQUEST = 100000
+MAX_SELECTED_VECTORS = 100
 
 @app.route('/api/', methods=["GET"])
 @cross_origin(origin='*',headers=['Content-Type','Authorization'])
@@ -68,36 +80,118 @@ def validate_name():
 @app.route("/api/graphs", methods=["POST"])
 @cross_origin(origin='*',headers=['Content-Type','Authorization'])
 def cal_graph_data():
-    request_data = request.get_json()
-    values_map = request_data["values_map"]
-    thresh_pos = request_data["thresh_pos"]
-    thresh_neg = request_data["thresh_neg"]
-    score_thresh = request_data["score_thresh"]
+    request_data = request.get_json(silent=True)
+    if not isinstance(request_data, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
-    proteins = request_data["proteins"]
-    string_names = request_data["string_names"]
-    ids = request_data["ids"]
+    try:
+        values_map = request_data["values_map"]
+        thresh_pos = request_data["thresh_pos"]
+        thresh_neg = request_data["thresh_neg"]
+        score_thresh = _parse_score_thresh(request_data["score_thresh"])
+        proteins = request_data["proteins"]
+        string_names = request_data["string_names"]
+        ids = request_data["ids"]
+        if (
+            not isinstance(values_map, dict)
+            or not isinstance(proteins, list)
+            or not isinstance(string_names, list)
+            or not isinstance(ids, list)
+            or not (len(proteins) == len(ids) == len(string_names))
+        ):
+            raise ValueError("Invalid request payload structure")
+        if len(proteins) > MAX_PROTEINS_PER_REQUEST:
+            raise ValueError(f"proteins exceeds maximum allowed length of {MAX_PROTEINS_PER_REQUEST}")
+        clean_ids, id_to_nodes = clean_data(proteins, ids, string_names, values_map, thresh_pos, thresh_neg)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
 
-    clean_ids, id_to_nodes = clean_data(proteins, ids, string_names, values_map, thresh_pos, thresh_neg)
+    if not clean_ids:
+        return json.dumps({"nodes": [], "links": [], "drugs": {}}), 200
 
     with pgdb.get_connection() as con:
         with con.cursor() as cur:
-            cur.execute("CREATE TEMP TABLE temp_protein_ids(idx serial, id integer)")
+            cur.execute("CREATE TEMP TABLE temp_protein_ids(idx serial, id integer) ON COMMIT DROP")
 
             buf = StringIO("\n".join(str(id) for id in clean_ids))
             sql = "COPY temp_protein_ids (id) FROM STDIN WITH (FORMAT text);"
             cur.copy_expert(sql, buf)
 
         nodes_list, links_list, drug_info = build_Network(con, id_to_nodes, score_thresh)
-
-        with con.cursor() as cur:
-            cur.execute("DROP TABLE temp_protein_ids;")
     
     return json.dumps(
         {
             "nodes": [ob.__dict__ for ob in nodes_list],
             "links": [ob.__dict__ for ob in links_list],
             "drugs": drug_info
+        }
+    )
+
+
+@app.route("/api/superpose", methods=["POST"])
+@cross_origin(origin='*',headers=['Content-Type','Authorization'])
+def superpose_graph_data():
+    request_data = request.get_json(silent=True)
+    if not isinstance(request_data, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+
+    selected_vectors = request_data.get("selected_vectors")
+    vectors = request_data.get("vectors")
+    raw_values = request_data.get("raw_values")
+    proteins = request_data.get("proteins")
+    ids = request_data.get("ids")
+    string_names = request_data.get("string_names")
+
+    if not isinstance(selected_vectors, list) or len(selected_vectors) == 0 or not all(isinstance(v, str) and v for v in selected_vectors):
+        return jsonify({"error": "selected_vectors must be a non-empty list of non-empty strings"}), 400
+    if len(selected_vectors) > MAX_SELECTED_VECTORS:
+        return jsonify({"error": f"selected_vectors exceeds maximum allowed length of {MAX_SELECTED_VECTORS}"}), 400
+    if not isinstance(vectors, dict):
+        return jsonify({"error": "vectors must be a JSON object"}), 400
+    if raw_values is not None and not isinstance(raw_values, dict):
+        return jsonify({"error": "raw_values must be a JSON object"}), 400
+    if (
+        not isinstance(proteins, list)
+        or not isinstance(ids, list)
+        or not isinstance(string_names, list)
+        or not (len(proteins) == len(ids) == len(string_names))
+    ):
+        return jsonify({"error": "proteins, ids, and string_names must be lists of identical length"}), 400
+    if len(proteins) > MAX_PROTEINS_PER_REQUEST:
+        return jsonify({"error": f"proteins exceeds maximum allowed length of {MAX_PROTEINS_PER_REQUEST}"}), 400
+
+    try:
+        score_thresh_val = _parse_score_thresh(request_data.get("score_thresh"))
+        validate_superpose_vectors(selected_vectors, vectors, raw_values)
+        clean_ids, id_to_nodes = clean_superposed_data(
+            proteins,
+            ids,
+            string_names,
+            selected_vectors,
+            vectors,
+            raw_values,
+        )
+    except (TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    if not clean_ids:
+        return json.dumps({"nodes": [], "links": [], "drugs": {}}), 200
+
+    with pgdb.get_connection() as con:
+        with con.cursor() as cur:
+            cur.execute("CREATE TEMP TABLE temp_protein_ids(idx serial, id integer) ON COMMIT DROP")
+
+            buf = StringIO("\n".join(str(protein_id) for protein_id in clean_ids))
+            sql = "COPY temp_protein_ids (id) FROM STDIN WITH (FORMAT text);"
+            cur.copy_expert(sql, buf)
+
+        nodes_list, links_list, drug_info = build_Network(con, id_to_nodes, score_thresh_val)
+
+    return json.dumps(
+        {
+            "nodes": [ob.__dict__ for ob in nodes_list],
+            "links": [ob.__dict__ for ob in links_list],
+            "drugs": drug_info,
         }
     )
 
@@ -122,7 +216,7 @@ def calc_all_graph_data():
 
             clean_ids, id_to_nodes = clean_data(proteins, ids, string_names, values_map, thresh_pos, thresh_neg)
             with con.cursor() as cur:
-                cur.execute("CREATE TEMP TABLE temp_protein_ids(idx serial, id integer)")
+                cur.execute("CREATE TEMP TABLE temp_protein_ids(idx serial, id integer) ON COMMIT DROP")
 
                 buf = StringIO("\n".join(str(id) for id in clean_ids))
                 sql = "COPY temp_protein_ids (id) FROM STDIN WITH (FORMAT text);"
@@ -131,7 +225,7 @@ def calc_all_graph_data():
             nodes_list, links_list, drug_info = build_Network(con, id_to_nodes, score_thresh)
 
             with con.cursor() as cur:
-                cur.execute("DROP TABLE temp_protein_ids;")
+                cur.execute("DROP TABLE IF EXISTS temp_protein_ids;")
 
             allGraphs[key] = {
                 "nodes": [ob.__dict__ for ob in nodes_list],

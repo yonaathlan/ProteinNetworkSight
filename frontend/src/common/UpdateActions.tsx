@@ -2,6 +2,8 @@ import { GlobalState } from "little-state-machine";
 import {
   INamesStringMap,
   IVectorsValues,
+  NormalizationMethod,
+  NormalizationParams,
   threshMap,
 } from "../@types/global";
 import {ColumnState} from "ag-grid-community";
@@ -57,10 +59,12 @@ export function updateSavedFileUpload(
   payload: { 
     scoreThreshold: number;
     organism: OptionType;
-    vectorsHeaders: string[]
-    thresholds: {[x: string]: threshMap;}
-    idHeader: string
-    vectorsPrefix: string
+    vectorsHeaders: string[];
+    thresholds: {[x: string]: threshMap;};
+    idHeader: string;
+    vectorsPrefix: string;
+    normalization?: { [x: string]: NormalizationMethod };
+    normalizationParams?: { [x: string]: NormalizationParams };
   }
 ): GlobalState {
   console.log(payload);
@@ -73,13 +77,30 @@ export function updateSavedFileUpload(
 export function updateFileDetails(
   state: GlobalState,
   payload: {
+    idHeader?: string;
     scoreThreshold: number;
     organism: OptionType;
     vectorsHeaders: string[];
-    thresholds: {[x: string]: threshMap;}
+    thresholds: {[x: string]: threshMap;};
+    normalization?: { [x: string]: NormalizationMethod };
+    normalizationParams?: { [x: string]: NormalizationParams };
+    zeroVarianceVectors?: string[];
   }
 ): GlobalState {
   console.log(payload);
+  return {
+    ...state,
+    ...payload,
+  };
+}
+
+export function updateNormalization(
+  state: GlobalState,
+  payload: {
+    normalization: { [x: string]: NormalizationMethod };
+    normalizationParams?: { [x: string]: NormalizationParams };
+  }
+): GlobalState {
   return {
     ...state,
     ...payload,
