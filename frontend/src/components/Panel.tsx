@@ -5,8 +5,20 @@ import { IPanelProps } from "../@types/props";
 import { useState } from "react";
 import "../styles/Panel.css";
 import { set } from "idb-keyval";
+import { formatPropagationPath } from "../common/impact";
+import { safeGet } from "../common/safeObject";
 
-const Panel: FC<IPanelProps> = ({ node, drugs, organism, onClickClose }) => {
+const Panel: FC<IPanelProps> = ({
+  node,
+  drugs,
+  organism,
+  onClickClose,
+  impactResult,
+  impactLoading,
+  impactError,
+  onSimulateImpact,
+  onClearImpact,
+}) => {
 
   const [isLoadingUniprot, setIsLoadingUniprot] = useState(false);
   const [isDrugDetailModalOpen, setIsDrugDetailModalOpen] = useState(false);
@@ -155,6 +167,117 @@ const Panel: FC<IPanelProps> = ({ node, drugs, organism, onClickClose }) => {
           <span className="panel-container-span">Links:</span>
           {node?.links.join(', ')}
         </p>
+        {node && (
+          <div className="impact-section">
+            <p className="paragraph-style">
+              <span className="panel-container-span">
+                Cascade Impact Simulation
+              </span>
+            </p>
+            <div className="impact-actions">
+              <button
+                type="button"
+                className="impact-simulate-btn"
+                disabled={Boolean(impactLoading) || !node || !onSimulateImpact}
+                onClick={() => node && onSimulateImpact?.(node.id)}
+              >
+                {impactLoading ? "Simulating..." : "Simulate Block / Impact"}
+              </button>
+              {(impactResult != null || impactError != null) && (
+                <button
+                  type="button"
+                  className="impact-clear-btn"
+                  onClick={() => onClearImpact?.()}
+                >
+                  Clear Impact
+                </button>
+              )}
+            </div>
+            {impactError && (
+              <div className="impact-error" role="alert">
+                {impactError}
+              </div>
+            )}
+            {impactResult &&
+              (() => {
+                const selectedImpact = safeGet(
+                  impactResult.impactedByNode,
+                  node.id
+                );
+                const sortedHops = Object.entries(impactResult.hops).sort(
+                  ([a], [b]) => Number(a) - Number(b)
+                );
+                const downstreamNodes = sortedHops.flatMap(([, items]) =>
+                  [...items].sort(
+                    (a, b) => b.impact - a.impact || a.id.localeCompare(b.id)
+                  )
+                );
+                return (
+                  <div className="impact-summary">
+                    <p className="paragraph-style">
+                      <span className="panel-container-span">
+                        Collapse Score:
+                      </span>
+                      {impactResult.collapseScore.toFixed(1)}%
+                    </p>
+                    <p className="paragraph-style">
+                      {impactResult.impactedWeight.toFixed(2)} /{" "}
+                      {impactResult.totalActiveWeight.toFixed(2)} weight,{" "}
+                      {impactResult.impactedCount} nodes
+                    </p>
+                    <div className="impact-hop-counts">
+                      <span className="panel-container-span">
+                        Impacted Counts by Hop:
+                      </span>
+                      {sortedHops.length === 0 ? (
+                        <p className="paragraph-style">
+                          No downstream nodes exceeded threshold
+                        </p>
+                      ) : (
+                        <ul>
+                          {sortedHops.map(([hop, items]) => (
+                            <li key={hop}>
+                              Hop {hop}: {items.length}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                    {selectedImpact && (
+                      <div className="paragraph-style">
+                        <p>
+                          <span className="panel-container-span">
+                            Selected Node Status:
+                          </span>
+                          {selectedImpact.hop === 0
+                            ? "Seed (Hop 0)"
+                            : `Hop ${selectedImpact.hop}`}{" "}
+                          (impact {selectedImpact.impact.toFixed(3)})
+                        </p>
+                        <p>{formatPropagationPath(selectedImpact.path)}</p>
+                      </div>
+                    )}
+                    {downstreamNodes.length > 0 && (
+                      <div className="impact-path-list">
+                        <span className="panel-container-span">
+                          Propagation Paths:
+                        </span>
+                        <ul>
+                          {downstreamNodes.map((item) => (
+                            <li key={item.id}>
+                              {item.id} (Hop {item.hop}, impact{" "}
+                              {item.impact.toFixed(3)}):{" "}
+                              {formatPropagationPath(item.path)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+          </div>
+        )}
       </div>
       {isDrugDetailModalOpen && (
         <DrugDetailModal

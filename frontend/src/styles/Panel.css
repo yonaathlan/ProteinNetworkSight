@@ -69,3 +69,61 @@
 .clickable-link:hover {
   color: #005599;        /* optional hover color */
 }
+
+.impact-section {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #d1d5db;
+    font-family: sans-serif;
+    font-size: 13px;
+}
+
+.impact-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+
+.impact-simulate-btn {
+    background-color: #dc2626;
+    color: #ffffff;
+    border: none;
+    border-radius: 4px;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.impact-simulate-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.impact-clear-btn {
+    background-color: #f3f4f6;
+    color: #1f2937;
+    border: 1px solid #9ca3af;
+    border-radius: 4px;
+    padding: 6px 10px;
+    cursor: pointer;
+}
+
+.impact-error {
+    margin-top: 8px;
+    padding: 6px 8px;
+    background-color: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #fca5a5;
+    border-radius: 4px;
+}
+
+.impact-summary {
+    margin-top: 8px;
+}
+
+.impact-hop-counts ul,
+.impact-path-list ul {
+    margin: 4px 0 8px 18px;
+    padding: 0;
+}

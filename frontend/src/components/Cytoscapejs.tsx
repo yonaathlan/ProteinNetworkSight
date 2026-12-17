@@ -7,6 +7,7 @@ import {
   useImperativeHandle,
 } from "react";
 import { Drug_Info, ICustomGraphData, ICustomLink, ICustomNode } from "../@types/graphs";
+import { ImpactResponse } from "../@types/impact";
 import { IGraphProps, MenuItem } from "../@types/props";
 import "../styles/Graph.css";
 import "../styles/Button.css";
@@ -56,6 +57,11 @@ import {
   resolveUnanimousPositions,
 } from "../common/superposition";
 import { isSafeKey, safeGet, safeSet, sanitizeFilename } from "../common/safeObject";
+import {
+  getActiveCascadeEdgePairs,
+  getImpactNodeClass,
+  toCanonicalEdgeKey,
+} from "../common/impact";
 
 let unanimousHasFitted = false;
 let unanimousFittedFileName = "";
@@ -80,12 +86,12 @@ cytoscape.use(cise);
 cytoscape.use(elk);
 cytoscape.use(svg);
 
-interface CytoscapeStyle {
+export interface CytoscapeStyle {
   selector: string;
   style: {
     "background-color"?: string;
     label?: string;
-    width?: string;
+    width?: string | number;
     height?: string;
     "background-image"?: string;
     "line-color"?: string;
@@ -96,6 +102,126 @@ interface CytoscapeStyle {
     "pie-size"?: string;
     [key: string]: string | number | undefined;
   };
+}
+
+export const CASCADE_NODE_CLASSES = [
+  "cascade-seed",
+  "cascade-hop-1",
+  "cascade-hop-2",
+  "cascade-hop-3",
+  "cascade-dimmed",
+] as const;
+
+export const CASCADE_EDGE_CLASSES = [
+  "cascade-edge-active",
+  "cascade-edge-dimmed",
+] as const;
+
+export const CASCADE_STYLES: CytoscapeStyle[] = [
+  {
+    selector: ".cascade-seed",
+    style: {
+      "underlay-color": "#dc2626",
+      "underlay-padding": 10,
+      "underlay-opacity": 0.45,
+      "underlay-shape": "ellipse",
+      "z-index": 20,
+      opacity: 1,
+    },
+  },
+  {
+    selector: ".cascade-hop-1",
+    style: {
+      "underlay-color": "#ea580c",
+      "underlay-padding": 8,
+      "underlay-opacity": 0.4,
+      "underlay-shape": "ellipse",
+      "z-index": 18,
+      opacity: 1,
+    },
+  },
+  {
+    selector: ".cascade-hop-2",
+    style: {
+      "underlay-color": "#d97706",
+      "underlay-padding": 6,
+      "underlay-opacity": 0.35,
+      "underlay-shape": "ellipse",
+      "z-index": 16,
+      opacity: 1,
+    },
+  },
+  {
+    selector: ".cascade-hop-3",
+    style: {
+      "underlay-color": "#eab308",
+      "underlay-padding": 5,
+      "underlay-opacity": 0.3,
+      "underlay-shape": "ellipse",
+      "z-index": 14,
+      opacity: 1,
+    },
+  },
+  {
+    selector: ".cascade-dimmed",
+    style: {
+      opacity: 0.2,
+    },
+  },
+  {
+    selector: ".cascade-edge-active",
+    style: {
+      "line-color": "#f97316",
+      width: 4,
+      opacity: 0.95,
+      "z-index": 15,
+    },
+  },
+  {
+    selector: ".cascade-edge-dimmed",
+    style: {
+      opacity: 0.12,
+    },
+  },
+];
+
+export function updateEdgeOpacityInStyles(
+  prevStyles: CytoscapeStyle[],
+  op: SupportedOpacity
+): CytoscapeStyle[] {
+  return [
+    prevStyles[0],
+    { ...prevStyles[1], style: { ...prevStyles[1].style, opacity: op } },
+    ...prevStyles.slice(2),
+  ];
+}
+
+export function applyCascadeClassesToCy(
+  cy: cytoscape.Core,
+  impactResult: ImpactResponse | null | undefined
+): void {
+  cy.batch(() => {
+    cy.nodes().removeClass(CASCADE_NODE_CLASSES.join(" "));
+    cy.edges().removeClass(CASCADE_EDGE_CLASSES.join(" "));
+
+    if (!impactResult) return;
+
+    cy.nodes().forEach((node) => {
+      node.addClass(getImpactNodeClass(node.id(), impactResult));
+    });
+
+    const activeEdgePairs = getActiveCascadeEdgePairs(impactResult);
+    cy.edges().forEach((edge) => {
+      const src = edge.data("source");
+      const tgt = edge.data("target");
+      const srcId = typeof src === "string" ? src : edge.source().id();
+      const tgtId = typeof tgt === "string" ? tgt : edge.target().id();
+      const key = toCanonicalEdgeKey(srcId, tgtId);
+      edge.addClass(
+        activeEdgePairs.has(key) ? "cascade-edge-active" : "cascade-edge-dimmed"
+      );
+    });
+  });
 }
 
 const SLICE_DIVIDER_COLOR = "#ffffff";
@@ -208,7 +334,17 @@ function buildPieNodeStyles(): Record<string, string> {
 
 const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
   (
-    { graphData, clickedVector, unanimousLayoutEnabled = false, alertLoading },
+    {
+      graphData,
+      clickedVector,
+      unanimousLayoutEnabled = false,
+      alertLoading,
+      impactResult,
+      impactLoading,
+      impactError,
+      onSimulateImpact,
+      onClearImpact,
+    },
     ref
   ) => {
     const { state, actions } = useStateMachine({ updateShowError });
@@ -252,6 +388,9 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     const curNodeColorRef = useRef(curNodeColor);
     curNodeColorRef.current = curNodeColor;
 
+    const impactResultRef = useRef<ImpactResponse | null | undefined>(impactResult);
+    impactResultRef.current = impactResult;
+
     const [myStyle, setMyStyle] = useState<CytoscapeStyle[]>([
       {
         selector: "node",
@@ -276,6 +415,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           opacity: supportedSettings.opacities.NORMAL,
         },
       },
+      ...CASCADE_STYLES,
     ]);
 
     const myStyleRef = useRef<CytoscapeStyle[]>(myStyle);
@@ -457,6 +597,10 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           setSelectedNode({ ...clickedNode } as ICustomNode);
           setOpenPanel(true);
         });
+
+        if (impactResultRef.current) {
+          applyCascadeClassesToCy(cy, impactResultRef.current);
+        }
       },
       [actions, persistUnanimousPositions, handleCyViewport]
     );
@@ -696,6 +840,12 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       layoutRender();
     }, [layout, curNodeSize, elements]);
 
+    useEffect(() => {
+      const cy = cyRef.current;
+      if (!cy || cy.destroyed() || isLoading) return;
+      applyCascadeClassesToCy(cy, impactResult);
+    }, [impactResult, elements, isLoading]);
+
     const handleOnclickClosePanel = useCallback(() => {
       setOpenPanel(false);
     }, []);
@@ -922,9 +1072,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     };
 
     const applyOpacity = (op: SupportedOpacity) => {
-      const newStyle = [myStyle[0], { ...myStyle[1] }];
-      newStyle[1].style.opacity = op;
-      setMyStyle(newStyle);
+      setMyStyle((prev) => updateEdgeOpacityInStyles(prev, op));
     };
 
     /* @ts-ignore */
@@ -1062,6 +1210,11 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
                 drugs={drugs_ref.current}
                 organism={state.organism}
                 onClickClose={handleOnclickClosePanel}
+                impactResult={impactResult}
+                impactLoading={impactLoading}
+                impactError={impactError}
+                onSimulateImpact={onSimulateImpact}
+                onClearImpact={onClearImpact}
               />
             )}
             {openContextMenu && (

@@ -1,5 +1,6 @@
-import React, { FC, useEffect, useRef, useState } from "react";
+import React, { FC, useCallback, useEffect, useRef, useState } from "react";
 import { GraphDataMem, ICustomGraphData } from "../@types/graphs";
+import { ImpactResponse } from "../@types/impact";
 import VectorsButtons from "../bars/VectorsButtons";
 import LoadingComponent from "../components/Loading";
 import GraphBar from "../bars/GraphBar";
@@ -20,6 +21,7 @@ import { graphRef, IStepProps } from "../@types/props";
 import TooManyPopUp from "../components/tooManyPopUp";
 import { getGraphOfVector, getSuperposedGraph } from "../common/Helpers";
 import { getSuperpositionKey } from "../common/superposition";
+import { simulateImpact } from "../common/impact";
 import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
 
 const Result: FC<IStepProps> = ({ step, goNextStep }) => {
@@ -64,7 +66,34 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const [error, setError] = useState(false);
   const latestRequestKeyRef = useRef<string>("");
 
+  const [impactResult, setImpactResult] = useState<ImpactResponse | null>(null);
+  const [impactLoading, setImpactLoading] = useState<boolean>(false);
+  const [impactError, setImpactError] = useState<string | null>(null);
+  const impactAbortRef = useRef<AbortController | null>(null);
+  const impactRequestSeqRef = useRef<number>(0);
+
   const activeKey = getSuperpositionKey(selectedVectors);
+
+  const handleClearImpact = useCallback(() => {
+    if (impactAbortRef.current) {
+      impactAbortRef.current.abort();
+      impactAbortRef.current = null;
+    }
+    impactRequestSeqRef.current += 1;
+    setImpactResult(null);
+    setImpactLoading(false);
+    setImpactError(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (impactAbortRef.current) {
+        impactAbortRef.current.abort();
+        impactAbortRef.current = null;
+      }
+      impactRequestSeqRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedVectors((prev) => {
@@ -113,6 +142,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     const targetKey = getSuperpositionKey(vectors);
     if (!targetKey) return;
 
+    handleClearImpact();
     latestRequestKeyRef.current = targetKey;
     setError(false);
     actions.updateIsLoading({ isLoading: true });
@@ -179,6 +209,56 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
         actions.updateIsLoading({ isLoading: false });
       }
     });
+  };
+
+  const handleSimulateImpact = async (seedId: string) => {
+    if (impactAbortRef.current) {
+      impactAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    impactAbortRef.current = controller;
+    const seq = ++impactRequestSeqRef.current;
+    const graphKey = activeKey;
+
+    setImpactLoading(true);
+    setImpactError(null);
+
+    try {
+      const res = await simulateImpact(
+        graphData,
+        [seedId],
+        undefined,
+        controller.signal
+      );
+      if (
+        controller.signal.aborted ||
+        impactRequestSeqRef.current !== seq ||
+        latestRequestKeyRef.current !== graphKey
+      ) {
+        return;
+      }
+      setImpactResult(res);
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
+      if (
+        impactRequestSeqRef.current !== seq ||
+        latestRequestKeyRef.current !== graphKey
+      ) {
+        return;
+      }
+      setImpactError(
+        err instanceof Error ? err.message : "Failed to simulate impact"
+      );
+    } finally {
+      if (impactRequestSeqRef.current === seq) {
+        setImpactLoading(false);
+      }
+    }
   };
 
   const handleToggleVector = (vector: string) => {
@@ -293,6 +373,11 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                 selectedVectors={selectedVectors}
                 unanimousLayoutEnabled={unanimousLayout}
                 alertLoading={() => {}}
+                impactResult={impactResult}
+                impactLoading={impactLoading}
+                impactError={impactError}
+                onSimulateImpact={handleSimulateImpact}
+                onClearImpact={handleClearImpact}
                 ref={currGraphRef}
               />
             )}

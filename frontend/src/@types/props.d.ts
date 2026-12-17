@@ -3,6 +3,7 @@ import { IOthers } from "./forms";
 import { Missing, threshMap } from "./global";
 import { SupportedLayout, SupportedNodeColor, SupportedNodeSize, SupportedOpacity } from "../common/GraphSettings";
 import { Drug_Info, ICustomNode } from "./graphs";
+import { ImpactResponse } from "./impact";
 /*
   This file define all the props interface - the argument for components.
 */
@@ -57,6 +58,11 @@ export interface IPanelProps {
   drugs: Drug_Info[];
   organism: OptionType;
   onClickClose: () => void;
+  impactResult?: ImpactResponse | null;
+  impactLoading?: boolean;
+  impactError?: string | null;
+  onSimulateImpact?: (seedId: string) => void;
+  onClearImpact?: () => void;
 }
 
 export interface IGraphProps {
@@ -65,6 +71,11 @@ export interface IGraphProps {
   selectedVectors?: string[];
   unanimousLayoutEnabled?: boolean;
   alertLoading: () => void;
+  impactResult?: ImpactResponse | null;
+  impactLoading?: boolean;
+  impactError?: string | null;
+  onSimulateImpact?: (seedId: string) => void;
+  onClearImpact?: () => void;
 }
 
 export interface IStepsBarProps {

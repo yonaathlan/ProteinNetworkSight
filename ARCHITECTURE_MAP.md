@@ -2,31 +2,33 @@
 
 | Section | Start Line | End Line |
 | --- | ---: | ---: |
-| **1. Repository Overview & Top-Level Topology** | 40 | 54 |
-| **2. Deployment, Networking & CI/CD** | 58 | 85 |
-| 2.1 Container & Reverse-Proxy Topology | 60 | 68 |
-| 2.2 Compose Environments | 70 | 76 |
-| 2.3 Container Images & Nginx Proxy Settings | 78 | 81 |
-| 2.4 CI/CD & Operational Workflows | 83 | 85 |
-| **3. Backend Architecture (`backend/`)** | 89 | 136 |
-| 3.1 Module Inventory | 93 | 105 |
-| 3.2 REST API Contract (`backend/routes.py`) | 107 | 117 |
-| 3.3 Graph Construction Pipeline (`/api/graphs` & `/api/superpose`) | 119 | 130 |
-| 3.4 Notable Backend Observations | 132 | 136 |
-| **4. Database Architecture & ETL Pipeline (`DB/`)** | 140 | 225 |
-| 4.1 Schema Evolution | 144 | 147 |
-| 4.2 Active Tables & Indexes (`DB/Schemas_new/`) | 149 | 218 |
-| 4.3 ETL & Maintenance Scripts (`DB/scripts/`) | 220 | 225 |
-| **5. Frontend Architecture (`frontend/`)** | 229 | 281 |
-| 5.1 Routes & Top-Level Layout (`App.tsx`) | 233 | 238 |
-| 5.2 Dual Client-Side State Architecture | 240 | 244 |
-| 5.3 Six-Step Analysis Wizard (`components/MainContent.tsx`) | 246 | 262 |
-| 5.4 Custom Cytoscape Layout: LCSL (`frontend/src/LCSL_Layout/`) | 264 | 269 |
-| 5.5 Vector Ingestion, Normalization, Superposition & Unanimous Layout (`frontend/src/common/`) | 271 | 275 |
-| 5.6 Notable Frontend Observations | 277 | 281 |
-| **6. Python Package, Maintenance Scripts & Legacy Code** | 285 | 292 |
-| **7. End-to-End Request & Data Flow** | 296 | 336 |
-| **8. Cross-Cutting Architectural Risk & Tech-Debt Summary** | 340 | 348 |
+| **1. Repository Overview & Top-Level Topology** | 42 | 56 |
+| **2. Deployment, Networking & CI/CD** | 60 | 87 |
+| 2.1 Container & Reverse-Proxy Topology | 62 | 70 |
+| 2.2 Compose Environments | 72 | 78 |
+| 2.3 Container Images & Nginx Proxy Settings | 80 | 83 |
+| 2.4 CI/CD & Operational Workflows | 85 | 87 |
+| **3. Backend Architecture (`backend/`)** | 91 | 154 |
+| 3.1 Module Inventory | 95 | 108 |
+| 3.2 REST API Contract (`backend/routes.py`) | 110 | 121 |
+| 3.3 Graph Construction Pipeline (`/api/graphs` & `/api/superpose`) | 123 | 134 |
+| 3.4 Cascading Impact Engine (`backend/src/impact_engine.py` & `POST /api/impact`) | 136 | 148 |
+| 3.5 Notable Backend Observations | 150 | 154 |
+| **4. Database Architecture & ETL Pipeline (`DB/`)** | 158 | 243 |
+| 4.1 Schema Evolution | 162 | 165 |
+| 4.2 Active Tables & Indexes (`DB/Schemas_new/`) | 167 | 236 |
+| 4.3 ETL & Maintenance Scripts (`DB/scripts/`) | 238 | 243 |
+| **5. Frontend Architecture (`frontend/`)** | 247 | 305 |
+| 5.1 Routes & Top-Level Layout (`App.tsx`) | 251 | 256 |
+| 5.2 Dual Client-Side State Architecture | 258 | 262 |
+| 5.3 Six-Step Analysis Wizard (`components/MainContent.tsx`) | 264 | 280 |
+| 5.4 Custom Cytoscape Layout: LCSL (`frontend/src/LCSL_Layout/`) | 282 | 287 |
+| 5.5 Vector Ingestion, Normalization, Superposition, Unanimous Layout & Cascade Impact (`frontend/src/common/`) | 289 | 294 |
+| 5.6 Sprint 2 Frontend Test Coverage | 296 | 299 |
+| 5.7 Notable Frontend Observations | 301 | 305 |
+| **6. Python Package, Maintenance Scripts & Legacy Code** | 309 | 316 |
+| **7. End-to-End Request & Data Flow** | 320 | 360 |
+| **8. Cross-Cutting Architectural Risk & Tech-Debt Summary** | 364 | 372 |
 
 ---
 
@@ -94,13 +96,14 @@ The backend is a **stateless Flask REST API** (Python 3.11) that resolves protei
 
 | File | Responsibility | Status |
 | --- | --- | --- |
-| `backend/routes.py` | Flask app entry point (`0.0.0.0:5000`), CORS config, 7 `/api/*` endpoints (including `/api/superpose`), request payload/size guards (`50 MB`, `100k` proteins, `100` selected vectors), temp-table orchestration | Active |
+| `backend/routes.py` | Flask app entry point (`0.0.0.0:5000`), CORS config, 8 `/api/*` endpoints (including `/api/superpose` and `/api/impact`), request payload/size guards (`50 MB`, `100k` proteins, `100` selected vectors), temp-table orchestration | Active |
 | `backend/src/common/configuration.py` | `PostgresDB` wrapper around `psycopg2.pool.SimpleConnectionPool`, INI config parser (`DB_CONFIG`, `DB_minconn`, `DB_maxconn`) | Active |
 | `backend/src/organism_list.py` | Queries `items.species` (`species_id`, `official_name`) → `Organism(label, value)` list | Active |
 | `backend/src/names.py` | Batch protein name resolution against `items.proteins_names` & `items.proteins`; classifies into `perfect_match`, `alternative_match`, `no_match` | Active |
 | `backend/src/clean_uid.py` | Normalizes raw protein IDs (uppercasing, stripping post-translational/state suffixes like `-P`, `_CLEAVED`, `_CLONE`, `_ACTIVE`, handling `COMPLEX` Roman numerals) | Active |
 | `backend/src/validate.py` | Single protein preferred-name lookup (`items.proteins.preferred_name`) for manual user overrides | Active |
 | `backend/src/graph_data.py` | Input validation helpers, single-vector filtering (`clean_data`), multi-vector superposition aggregation (`validate_superpose_vectors`, `clean_superposed_data`), annotation enrichment (`add_info_optimized`), drug target enrichment (`add_drugs_optimized`), PPI edge extraction (`get_pairs_score_optimized`), and Node/Link assembly (`build_Network`) | Active |
+| `backend/src/impact_engine.py` | Deterministic, database-free NetworkX perturbation cascade engine (`validate_impact_params`, `compute_node_weight`, `validate_and_build_graph`, `simulate_impact`) with finite-value validation, edge-visit budget (`MAX_EDGE_VISITS = 500_000`), lazy path construction, and superposition-weighted Collapse Score | Active |
 | `backend/src/user_register.py`, `delete_user.py`, `batch.bat`, `src/common/cancerdrugsdb.txt` | Legacy stateful session persistence (`users.users_table`) and flat-file TSV drug lookup; superseded by stateless `TEMP TABLE` + PostgreSQL drug tables | Legacy / Unused |
 | `backend/web.config` | Windows IIS / `wfastcgi` deployment descriptor | Legacy / Alternative |
 
@@ -115,6 +118,7 @@ The backend is a **stateless Flask REST API** (Python 3.11) that resolves protei
 | `/api/graphs` | `POST` | `{ values_map, thresh_pos, thresh_neg, score_thresh, proteins, string_names, ids }` | `{ nodes: Node[], links: Link[], drugs: { [drug_id]: DrugInfo } }` | `TEMP temp_protein_ids`, `items.proteins`, `items.protein_drugs`, `items.drugs_info`, `network.node_node_links` |
 | `/api/superpose` | `POST` | `{ selected_vectors: string[], vectors: { [vec]: { values_map, thresh_pos, thresh_neg } }, raw_values?: { [vec]: { [protein]: number } }, score_thresh, proteins, ids, string_names }` | `{ nodes: Node[], links: Link[], drugs: { [drug_id]: DrugInfo } }` (nodes include `vectorValues`, `activeVectors`, `overlapCount`, `signConsensus`) | Same as `/api/graphs` |
 | `/api/saveGraphs` | `POST` | `{ headers_data: { [header]: { values_map, thresh_pos, thresh_neg } }, proteins, string_names, ids, score_thresh }` | `{ [header]: { nodes, links, drugs } }` | Same as `/api/graphs` (looped per header on one connection) |
+| `/api/impact` | `POST` | `{ nodes: [{ id, size?, weight?, overlapCount?, activeVectors?, vectorValues? }], links?: [{ source, target, score \| combined_score }], seeds: string[], gamma?: number, min_impact?: number, max_hops?: number }` *(also accepts `minImpact`/`threshold` and `maxHops` aliases)* | `{ seeds, params: { gamma, min_impact, max_hops }, collapseScore, impactedCount, totalActiveWeight, impactedWeight, hops: { [hop]: ImpactedNodeResult[] }, impactedByNode: { [nodeId]: ImpactedNodeResult } }` | None (database-free in-memory NetworkX simulation) |
 
 ### 3.3 Graph Construction Pipeline (`/api/graphs` & `/api/superpose`)
 
@@ -129,7 +133,21 @@ The backend is a **stateless Flask REST API** (Python 3.11) that resolves protei
 4. **Edge Extraction**: `get_pairs_score_optimized` self-joins `network.node_node_links` against `temp_protein_ids` twice, filtering `combined_score >= int(score_threshold_val * 1000)` and deduplicating undirected pairs via `LEAST`/`GREATEST` with `GROUP BY`. Scores are normalized to `[0, 1]` (`combined_score / 1000.0`).
 5. **Cleanup**: `temp_protein_ids` is dropped automatically on commit (`ON COMMIT DROP`) and serialized `nodes`, `links`, and `drugs` are returned.
 
-### 3.4 Notable Backend Observations
+### 3.4 Cascading Impact Engine (`backend/src/impact_engine.py` & `POST /api/impact`)
+
+1. **Finite-Value & Parameter Validation (`validate_impact_params`, `validate_and_build_graph`)**:
+   - Rejects non-object JSON, missing/empty `nodes` or `seeds`, unknown seed IDs, booleans/non-integers, conflicting parameter aliases (`min_impact`/`minImpact`/`threshold`, `max_hops`/`maxHops`), and non-finite floats (`NaN`/`Infinity` via `_parse_finite_float`) with HTTP `400`.
+   - Enforces bounds: `gamma ∈ [0.0, 1.0]` (default `0.7`), `min_impact ∈ (0.0, 1.0]` (default `0.15`), `max_hops ∈ [1, 10]` (default `3`), link `score`/`combined_score ∈ [0.0, 1.0]`, `MAX_NODES_PER_IMPACT_REQUEST = 100,000`, and `MAX_LINKS_PER_IMPACT_REQUEST = 1,000,000`. Duplicate node IDs retain the first occurrence; parallel edges retain the maximum score; self-loops and dangling links are ignored.
+2. **Hop-Bounded Max-Product Propagation (`simulate_impact`)**:
+   - Builds an undirected weighted `nx.Graph` in memory (no PostgreSQL connection). Starting from `ordered_seeds` at hop `0` (`impact = 1.0`), expands sorted frontiers for `hop = 1..max_hops` using `cand = u_impact * w_uv * gamma`, skipping seeds and nodes already on `u`'s simple path and pruning candidates `< min_impact`.
+   - **Edge-Visit Budget**: Tracks cumulative neighbor evaluations and aborts with HTTP `400` if `edge_visits > MAX_EDGE_VISITS` (`500_000`).
+   - **Lazy Path Construction**: Allocates `cand_path = [*u_path, {"node": v, "edgeScore": round(w_uv, 6)}]` only when `cand` strictly improves `best_impact[v]`, avoiding path copies on pruned or dominated edges.
+3. **Superposition-Weighted Collapse Score (`compute_node_weight`)**:
+   - Computes each node's severity weight as explicit `weight` (if supplied, `>= 0`) or `|size| * overlap_multiplier` (derived from `overlapCount`, `len(activeVectors)`, `len(vectorValues)`, or `1`), validating finiteness of every node weight, `totalActiveWeight`, `impactedWeight = Σ node_weights[v] * best_impact[v]`, and `collapseScore = (impactedWeight / totalActiveWeight) * 100` (all rounded to 6 decimal places).
+4. **Backend Test Coverage (`backend/tests/test_impact_engine.py`)**:
+   - Pytest suite covering linear cascades, cycle termination / simple-path invariants, strongest-path selection and deterministic weaker-path pruning, `gamma`/`min_impact`/`max_hops` cutoffs, superposition-weighted Collapse Score, multi-seed max impact, duplicate node IDs, DB-free `POST /api/impact` 200 contract, HTTP 400 validation (including `NaN`/`Infinity` and non-finite weight/sum overflow), `MAX_NODES_PER_IMPACT_REQUEST`, and `MAX_EDGE_VISITS` budget enforcement.
+
+### 3.5 Notable Backend Observations
 - **Connection pool thread-safety**: `PostgresDB` uses `psycopg2.pool.SimpleConnectionPool` (documented as non-thread-safe in `psycopg2`) rather than `ThreadedConnectionPool`, while Flask serves threaded requests.
 - **`/api/saveGraphs` serialization bug**: `routes.py:233` runs `"drugs": [ob.__dict__ for ob in drug_info]`, whereas `add_drugs_optimized` returns a `dict` keyed by `drug_id` (unlike `/api/graphs` and `/api/superpose`, which return `"drugs": drug_info`).
 - **Per-protein N+1 queries in `/api/names`**: `cal_string_suggestions` issues separate `get_match_ids` and `get_name_by_id` queries per input protein rather than batching via a temp table or `ANY(%s)`.
@@ -252,10 +270,10 @@ The frontend is a **React 18 + TypeScript** Single-Page Application (Create Reac
 3. **Step 3 — STRING Suggestions (`SuggestionsS.tsx`)**: Calls `POST /backend/api/names`, displays match statistics, and renders `Switchable.tsx` selectors for `alternative_match` entries.
 4. **Step 4 — Unmatched Overrides (`OthersS.tsx` + `ErrorInputText.tsx`)**: Allows toggling and manually entering STRING preferred names for `no_match` proteins, validated live on blur via `POST /backend/api/validate`.
 5. **Step 5 — Interactive Exploration (`ResultS.tsx`)**:
-   - **Vector Switcher & Superpose Mode (`bars/VectorsButtons.tsx`)**: Supports single-vector switching and **Superpose Mode** (multi-vector selection with order badges and an `All` shortcut; enabling Superpose Mode automatically activates Unanimous Layout). `ResultS.tsx` tracks `selectedVectors`, `superposeMode`, `editingVector`, and `unanimousLayout`, guarding against stale async responses via `latestRequestKeyRef` and dispatching via `common/Helpers.tsx:getGraphOfVector` (`POST /backend/api/graphs`) or `getSuperposedGraph` (`POST /backend/api/superpose`), both IndexedDB cache-first with threshold, `scoreThreshold`, and `normalizationParams` signature validation.
+   - **Vector Switcher & Superpose Mode (`bars/VectorsButtons.tsx`)**: Supports single-vector switching and **Superpose Mode** (multi-vector selection with order badges and an `All` shortcut; enabling Superpose Mode automatically activates Unanimous Layout). `ResultS.tsx` tracks `selectedVectors`, `superposeMode`, `editingVector`, and `unanimousLayout`, guarding against stale async responses via `latestRequestKeyRef` and dispatching via `common/Helpers.tsx:getGraphOfVector` (`POST /backend/api/graphs`) or `getSuperposedGraph` (`POST /backend/api/superpose`), both IndexedDB cache-first with threshold, `scoreThreshold`, and `normalizationParams` signature validation. `ResultS.tsx` also manages isolated cascade simulation state (`impactResult`, `impactLoading`, `impactError`, `AbortController`, and `impactRequestSeqRef`), auto-clearing on graph/vector switches and keeping the graph canvas mounted without triggering global `LoadingComponent` or `ErrorScreen`.
    - **Graph Guard (`components/tooManyPopUp.tsx`)**: Prompts user if filtered node count exceeds `MAX_NODES_PER_GRAPH = 500` (keyed by canonical `activeKey`).
    - **Toolbar (`bars/GraphBar.tsx`)**: Graph/Table toggle, **Unanimous Layout ON/OFF** toggle, live node/link counts, collapsible "Missing Nodes" (annotated with triggering vectors in superpose mode) and "Nodes Worth Reviewing" popovers, and per-vector threshold editing (with a vector-target dropdown when multiple vectors are active).
-   - **Network View (`components/Cytoscapejs.tsx`)**: Renders Cytoscape.js with registered plugins (`lcsl`, `fcose`, `cise`, `elk`, `svg`). Maps `|size|` to bounded `[24, 72]` px diameters (`computeNodeBaseSizeMap`). For superposed nodes (`activeVectors.length >= 2`), renders **multi-slice pies** via `buildNodePieAndBorderData` + `buildSeparatedPieAndBorderData` across native Cytoscape `pie-1..16` slots with 3-step shade contrast (`SLICE_SHADE_TINTS`), crisp white radial dividers (`1.5%`) when `k <= 8` (`2k <= 16`), and overlap/consensus borders (`4px dashed #f9931f` for `mixed` sign consensus; `3px solid #111827` for consistent multi-vector overlap). When **Unanimous Layout** is enabled, coordinates and viewport zoom/pan are shared and persisted across vector switches in IndexedDB (`unanimous_layout`), using `resolveUnanimousPositions` to place newly appearing nodes deterministically. Supports right-click `ContextMenu.tsx` (9 layouts, 6 edge opacities, 7 node size scales, 6 pos/neg node colors, STRING vs. original label toggle, IndexedDB layout save/load, and SVG/PNG/JSON download). Clicking a node opens `Panel.tsx` (metrics, superposed `Overlap Count` / `Sign Consensus` / per-vector normalized & raw breakdown, on-demand **UniProt REST API** lookup, and `DrugDetailModal.tsx` with DrugBank & ChEMBL deep links and CSV export).
+   - **Network View (`components/Cytoscapejs.tsx`)**: Renders Cytoscape.js with registered plugins (`lcsl`, `fcose`, `cise`, `elk`, `svg`). Maps `|size|` to bounded `[24, 72]` px diameters (`computeNodeBaseSizeMap`). For superposed nodes (`activeVectors.length >= 2`), renders **multi-slice pies** via `buildNodePieAndBorderData` + `buildSeparatedPieAndBorderData` across native Cytoscape `pie-1..16` slots with 3-step shade contrast (`SLICE_SHADE_TINTS`), crisp white radial dividers (`1.5%`) when `k <= 8` (`2k <= 16`), and overlap/consensus borders (`4px dashed #f9931f` for `mixed` sign consensus; `3px solid #111827` for consistent multi-vector overlap). When **Unanimous Layout** is enabled, coordinates and viewport zoom/pan are shared and persisted across vector switches in IndexedDB (`unanimous_layout`), using `resolveUnanimousPositions` to place newly appearing nodes deterministically. **Cascading Impact Underlay**: `applyCascadeClassesToCy` toggles `CASCADE_NODE_CLASSES` (`.cascade-seed`, `.cascade-hop-1..3`, `.cascade-dimmed`) and `CASCADE_EDGE_CLASSES` (`.cascade-edge-active`, `.cascade-edge-dimmed`) backed by `CASCADE_STYLES` (`underlay-color`, `underlay-padding`, `underlay-opacity`, `underlay-shape: "ellipse"`), rendering hop rings non-destructively behind nodes while preserving Sprint 1 pie-slices and consensus borders; `updateEdgeOpacityInStyles` updates base edge opacity without dropping `CASCADE_STYLES`. Supports right-click `ContextMenu.tsx` (9 layouts, 6 edge opacities, 7 node size scales, 6 pos/neg node colors, STRING vs. original label toggle, IndexedDB layout save/load, and SVG/PNG/JSON download). Clicking a node opens `Panel.tsx` (metrics, superposed `Overlap Count` / `Sign Consensus` / per-vector normalized & raw breakdown, on-demand **UniProt REST API** lookup, `DrugDetailModal.tsx` with DrugBank & ChEMBL deep links and CSV export, and **Cascade Impact Simulation** controls: **Simulate Block / Impact**, **Clear Impact**, inline `role="alert"` error display, Collapse Score + weight/node totals, **Impacted Counts by Hop** breakdown, selected node hop/impact status, and formatted **Propagation Paths**).
    - **Table View (`components/Table.tsx`)**: AG Grid displaying Original Name, STRING Name, either `Node Value` (single vector) or `Overlap Count` + `Sign Consensus` + per-vector normalized value columns (superposed), Node Degree, Weighted Node Degree, Drugs, and Final Score (`(linksWeights + |size|) / 2`), with persistent sort state and RFC-4180 / CSV-injection-safe download (`common/safeObject.ts`).
 6. **Step 6 — Export (`SaveResults.tsx`)**:
    - **`SaveData.tsx`**: Interactive review of matched-name replacements and unmatched-row removals; exports a resumable 3-sheet `.xlsx` workbook.
@@ -268,13 +286,19 @@ The frontend is a **React 18 + TypeScript** Single-Page Application (Create Reac
   2. **Adaptive Spacing (`getSpacingFactors`)**: Computes `innerSpacingFactor = maxNodeSize * 1.7` per cluster and `outerSpacingFactor = max(innerSpacing * maxLayerRank * 1.5)` across clusters.
   3. **Polar Spiral Placement (`getPositions`)**: Places cluster centers uniformly around an outer circle of radius `outerSpacingFactor`; places each non-head cluster member at radius `layer.rank * innerSpacingFactor` and angle `2π * sortedRank / (clusterSize - 1)` around its cluster center.
 
-### 5.5 Vector Ingestion, Normalization, Superposition & Unanimous Layout (`frontend/src/common/`)
+### 5.5 Vector Ingestion, Normalization, Superposition, Unanimous Layout & Cascade Impact (`frontend/src/common/`)
 - **`ingestion.ts`**: Single-pass `charCodeAt`/`slice` CSV/TSV parser (`parseDelimitedText`), blank-row filter (`filterEmptyRows`), and ID-column validator/deduplicator (`deduplicateByIdColumn`).
 - **`normalization.ts`**: Single-pass O(N) normalization statistics (`computeNormalizationParams`, `computeNormalizationParamsFromColumn` using Welford's online algorithm for z-score), `Float64Array` transforms (`applyNormalization`, `normalizeScalar`), O(1) raw-value recovery (`recoverRawValue`), cache-validation signatures (`getNormalizationSignature`, `isNormalizationSignatureEqual`), method-aware default thresholds (`getDefaultThresholdsForMethod`), and zero-allocation `Int32Array` threshold filtering (`filterIndicesByThreshold`).
 - **`superposition.ts`**: Canonical superposition cache keys (`getSuperpositionKey`, sorting and joining with `"||"`), flat `Float64Array` bounded node diameter scaling (`computeNodeBaseSizeMap`), native Cytoscape `pie-1..16` & overlap/consensus border builder (`buildNodePieAndBorderData`, capping to top-16 vectors by `|value|`), and **Unanimous Layout** coordinate resolver (`resolveUnanimousPositions`, placing newly appearing nodes via golden-angle rings around their placed-neighbor centroid at `r = 60` or an outer ring at `maxX + 90` when isolated).
+- **`impact.ts`** *(with `@types/impact.d.ts`)*: Cascade API & visualization helpers — `buildImpactPayload` (normalizes string/object link endpoints and forwards `size`, `overlapCount`, `activeVectors`, `vectorValues`), `simulateImpact` (`POST /backend/api/impact` with `AbortSignal` and structured error parsing), `formatPropagationPath` (`A --(0.90)--> B`), `getImpactNodeClass` (hop-to-class mapping with prototype-key safety via `safeGet`), `getActiveCascadeEdgePairs`, and `toCanonicalEdgeKey`.
 - **`safeObject.ts`**: Prototype-pollution guards (`isSafeKey`, `hasOwn`, `safeGet`, `safeSet`), CSV formula-injection neutralization (`formatCsvCell`), and download filename sanitization (`sanitizeFilename`).
 
-### 5.6 Notable Frontend Observations
+### 5.6 Sprint 2 Frontend Test Coverage
+- **`frontend/src/common/impact.test.ts`**: Unit tests for `buildImpactPayload` (endpoint normalization + superposition metadata), `simulateImpact` (200 response, backend error JSON, network failure, `AbortSignal`), `formatPropagationPath`, `getImpactNodeClass` (including `__proto__`/`constructor` guards), and `getActiveCascadeEdgePairs`.
+- **`frontend/src/components/Panel.test.tsx`**: Component tests for **Simulate Block / Impact** (`onSimulateImpact(node.id)`), loading state disabling without unmounting `Panel`, inline `role="alert"` error rendering, Collapse Score, **Hop breakdown**, formatted propagation paths, and **Clear Impact** (`onClearImpact`).
+- **`frontend/src/components/Cytoscapejs.test.tsx`**: Tests `updateEdgeOpacityInStyles` preserving `CASCADE_STYLES`, `applyCascadeClassesToCy` toggling cascade node/edge classes while leaving Sprint 1 `pie*` and `border*` data untouched, and `ResultS` isolated `impactLoading`/`impactError` state (keeping `CytoscapejsComponentself` mounted without `LoadingComponent` or `ErrorScreen`).
+
+### 5.7 Notable Frontend Observations
 - **Bundled vs. live organism list**: `FileDetailsS.tsx` uses the static `assets/OrganismFile.tsx` rather than calling `GET /backend/api/organism`.
 - **`requestAnimationFrame` patch**: `Cytoscapejs.tsx:789-809` wraps `window.requestAnimationFrame` to cancel queued `cytoscape-cise` animation frames on unmount.
 - **`Table.tsx` Drugs column**: Formats `node.drug` numeric IDs rather than resolving `data.drugs[id].drug_name`, and specifies `cellRenderer: "expandableCell"` while registering `twoLineCell`.
