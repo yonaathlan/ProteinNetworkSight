@@ -18,6 +18,9 @@ const Panel: FC<IPanelProps> = ({
   impactError,
   onSimulateImpact,
   onClearImpact,
+  optimizerResult,
+  excludedIds = [],
+  onToggleExcludeNode,
 }) => {
 
   const [isLoadingUniprot, setIsLoadingUniprot] = useState(false);
@@ -167,6 +170,71 @@ const Panel: FC<IPanelProps> = ({
           <span className="panel-container-span">Links:</span>
           {node?.links.join(', ')}
         </p>
+        {node && (
+          <div className="optimizer-panel-section">
+            <p className="paragraph-style">
+              <span className="panel-container-span">Target Optimizer</span>
+            </p>
+            <div className="optimizer-panel-meta">
+              {Array.isArray(node.drug) && node.drug.length > 0 ? (
+                <span className="optimizer-badge optimizer-badge-druggable">
+                  Druggable ({node.drug.length})
+                </span>
+              ) : (
+                <span className="optimizer-badge optimizer-badge-nodrug">
+                  No Drug
+                </span>
+              )}
+              <button
+                type="button"
+                className="optimizer-exclude-btn"
+                disabled={!onToggleExcludeNode}
+                onClick={() => onToggleExcludeNode?.(node.id)}
+              >
+                {excludedIds.includes(node.id)
+                  ? "Include in Optimizer"
+                  : "Exclude from Optimizer"}
+              </button>
+            </div>
+            {optimizerResult &&
+              (() => {
+                const unconTarget = optimizerResult.unconstrained.targets.find(
+                  (t) => t.id === node.id
+                );
+                const drugTarget =
+                  optimizerResult.druggableConstrained.targets.find(
+                    (t) => t.id === node.id
+                  );
+                if (!unconTarget && !drugTarget) {
+                  return (
+                    <p className="paragraph-style">
+                      Not selected in current optimal sets
+                    </p>
+                  );
+                }
+                return (
+                  <div className="optimizer-panel-roles">
+                    {unconTarget && (
+                      <p className="paragraph-style">
+                        <span className="panel-container-span">
+                          Unconstrained Target:
+                        </span>
+                        +{unconTarget.marginalCollapsePct.toFixed(1)}% marginal
+                      </p>
+                    )}
+                    {drugTarget && (
+                      <p className="paragraph-style">
+                        <span className="panel-container-span">
+                          Druggable Target:
+                        </span>
+                        +{drugTarget.marginalCollapsePct.toFixed(1)}% marginal
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+          </div>
+        )}
         {node && (
           <div className="impact-section">
             <p className="paragraph-style">

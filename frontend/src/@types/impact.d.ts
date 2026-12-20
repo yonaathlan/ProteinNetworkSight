@@ -1,5 +1,7 @@
 import type { ICustomNode } from "./graphs";
 
+export type PropagationMode = "decay" | "binary_hop";
+
 export interface ImpactPathStep {
   node: string;
   edgeScore: number | null;
@@ -14,8 +16,9 @@ export interface ImpactedNodeResult {
 }
 
 export interface ImpactParams {
-  gamma: number;
-  min_impact: number;
+  propagation_mode?: PropagationMode;
+  gamma: number | null;
+  min_impact: number | null;
   max_hops: number;
 }
 
@@ -33,6 +36,7 @@ export interface ImpactRequestPayload {
     score: number;
   }>;
   seeds: string[];
+  propagation_mode?: PropagationMode;
   gamma?: number;
   min_impact?: number;
   max_hops?: number;

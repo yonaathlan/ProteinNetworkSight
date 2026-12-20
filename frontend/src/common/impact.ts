@@ -25,6 +25,19 @@ export function toCanonicalEdgeKey(u: string, v: string): string {
 }
 
 /**
+ * Serializes graph links into normalized {source, target, score} request entries.
+ */
+export function serializeGraphLinks(
+  links: ICustomGraphData["links"]
+): ImpactRequestPayload["links"] {
+  return (links ?? []).map((link) => ({
+    source: resolveLinkEndpointId(link.source),
+    target: resolveLinkEndpointId(link.target),
+    score: link.score ?? 0,
+  }));
+}
+
+/**
  * Builds the /api/impact request payload from the currently active graph data.
  */
 export function buildImpactPayload(
@@ -45,17 +58,18 @@ export function buildImpactPayload(
     }
   );
 
-  const links: ImpactRequestPayload["links"] = (graphData.links ?? []).map(
-    (link) => ({
-      source: resolveLinkEndpointId(link.source),
-      target: resolveLinkEndpointId(link.target),
-      score: link.score ?? 0,
-    })
-  );
+  const links = serializeGraphLinks(graphData.links ?? []);
 
   const payload: ImpactRequestPayload = { nodes, links, seeds };
-  if (options?.gamma !== undefined) payload.gamma = options.gamma;
-  if (options?.min_impact !== undefined) payload.min_impact = options.min_impact;
+  if (options?.propagation_mode !== undefined) {
+    payload.propagation_mode = options.propagation_mode;
+  }
+  if (options?.gamma !== undefined && options.gamma !== null) {
+    payload.gamma = options.gamma;
+  }
+  if (options?.min_impact !== undefined && options.min_impact !== null) {
+    payload.min_impact = options.min_impact;
+  }
   if (options?.max_hops !== undefined) payload.max_hops = options.max_hops;
   return payload;
 }

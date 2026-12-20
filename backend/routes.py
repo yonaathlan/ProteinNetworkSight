@@ -10,7 +10,12 @@ from src.graph_data import (
 )
 from src.organism_list import get_organism_list
 from src.names import cal_string_suggestions
-from src.impact_engine import simulate_impact, validate_impact_params
+from src.impact_engine import (
+    simulate_impact,
+    validate_impact_params,
+    validate_propagation_mode,
+)
+from src.optimizer import optimize_targets
 from src.common.configuration import pgdb
 from flask_cors import CORS, cross_origin
 from io import StringIO
@@ -250,6 +255,7 @@ def simulate_network_impact():
 
     try:
         gamma, min_impact, max_hops = validate_impact_params(request_data)
+        propagation_mode = validate_propagation_mode(request_data)
         result = simulate_impact(
             nodes,
             links,
@@ -257,7 +263,23 @@ def simulate_network_impact():
             gamma=gamma,
             min_impact=min_impact,
             max_hops=max_hops,
+            propagation_mode=propagation_mode,
         )
+    except (TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify(result), 200
+
+
+@app.route("/api/optimize", methods=["POST"])
+@cross_origin(origin='*', headers=['Content-Type', 'Authorization'])
+def optimize_network_targets():
+    request_data = request.get_json(silent=True)
+    if not isinstance(request_data, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+
+    try:
+        result = optimize_targets(request_data)
     except (TypeError, ValueError, OverflowError) as exc:
         return jsonify({"error": str(exc)}), 400
 

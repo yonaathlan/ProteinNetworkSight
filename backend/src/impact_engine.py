@@ -11,9 +11,33 @@ from src.graph_data import _parse_finite_float
 DEFAULT_GAMMA: float = 0.7
 DEFAULT_MIN_IMPACT: float = 0.15
 DEFAULT_MAX_HOPS: int = 3
+DEFAULT_PROPAGATION_MODE: str = "decay"
+VALID_PROPAGATION_MODES: tuple[str, ...] = ("decay", "binary_hop")
 MAX_NODES_PER_IMPACT_REQUEST: int = 100000
 MAX_LINKS_PER_IMPACT_REQUEST: int = 1000000
 MAX_EDGE_VISITS: int = 500_000
+
+
+def validate_propagation_mode(payload: dict) -> str:
+    """Validate and normalize the propagation_mode parameter from a request dict."""
+    if not isinstance(payload, dict):
+        raise ValueError("Request payload must be a JSON object")
+
+    mode_keys = [
+        k
+        for k in ("propagation_mode", "propagationMode")
+        if k in payload and payload[k] is not None
+    ]
+    if not mode_keys:
+        return DEFAULT_PROPAGATION_MODE
+
+    raw_modes = [payload[k] for k in mode_keys]
+    for mode in raw_modes:
+        if not isinstance(mode, str) or mode not in VALID_PROPAGATION_MODES:
+            raise ValueError("propagation_mode must be 'decay' or 'binary_hop'")
+    if len(set(raw_modes)) > 1:
+        raise ValueError("Conflicting propagation_mode parameter values supplied")
+    return raw_modes[0]
 
 
 def validate_impact_params(payload: dict) -> tuple[float, float, int]:
@@ -114,12 +138,11 @@ def compute_node_weight(node: dict) -> float:
     return weight
 
 
-def validate_and_build_graph(
+def build_impact_graph(
     nodes: list,
     links: list,
-    seeds: list,
-) -> tuple[nx.Graph, dict[str, float], list[str]]:
-    """Validate subgraph inputs and construct an undirected weighted NetworkX graph."""
+) -> tuple[nx.Graph, dict[str, float]]:
+    """Validate subgraph nodes/links and construct an undirected weighted NetworkX graph."""
     if not isinstance(nodes, list) or len(nodes) == 0:
         raise ValueError("nodes must be a non-empty list")
     if len(nodes) > MAX_NODES_PER_IMPACT_REQUEST:
@@ -132,8 +155,6 @@ def validate_and_build_graph(
         raise ValueError(
             f"links exceeds maximum allowed length of {MAX_LINKS_PER_IMPACT_REQUEST}"
         )
-    if not isinstance(seeds, list) or len(seeds) == 0:
-        raise ValueError("seeds must be a non-empty list")
 
     node_weights: dict[str, float] = {}
     graph = nx.Graph()
@@ -147,12 +168,9 @@ def validate_and_build_graph(
         node_weights[nid] = weight
         graph.add_node(nid, weight=weight)
 
-    for seed in seeds:
-        if not isinstance(seed, str) or len(seed.strip()) == 0:
-            raise ValueError("Each seed must be a non-empty string")
-        if seed not in node_weights:
-            raise ValueError(f"Unknown seed node '{seed}'")
-    ordered_seeds = list(dict.fromkeys(seeds))
+    total_active_weight = sum(node_weights.values())
+    if not math.isfinite(total_active_weight):
+        raise ValueError("totalActiveWeight must be finite")
 
     for link in links:
         if not isinstance(link, dict):
@@ -180,18 +198,48 @@ def validate_and_build_graph(
         else:
             graph.add_edge(source, target, weight=score)
 
+    return graph, node_weights
+
+
+def _validate_seeds_for_graph(
+    node_weights: dict[str, float],
+    seeds: list,
+) -> list[str]:
+    """Validate seed node IDs against graph nodes and preserve unique order."""
+    if not isinstance(seeds, list) or len(seeds) == 0:
+        raise ValueError("seeds must be a non-empty list")
+
+    for seed in seeds:
+        if not isinstance(seed, str) or len(seed.strip()) == 0:
+            raise ValueError("Each seed must be a non-empty string")
+        if seed not in node_weights:
+            raise ValueError(f"Unknown seed node '{seed}'")
+    return list(dict.fromkeys(seeds))
+
+
+def validate_and_build_graph(
+    nodes: list,
+    links: list,
+    seeds: list,
+) -> tuple[nx.Graph, dict[str, float], list[str]]:
+    """Validate subgraph inputs and construct an undirected weighted NetworkX graph."""
+    graph, node_weights = build_impact_graph(nodes, links)
+    ordered_seeds = _validate_seeds_for_graph(node_weights, seeds)
     return graph, node_weights, ordered_seeds
 
 
-def simulate_impact(
-    nodes: list[dict],
-    links: list[dict],
+def simulate_impact_on_graph(
+    graph: nx.Graph,
+    node_weights: dict[str, float],
     seeds: list[str],
+    *,
+    propagation_mode: str = DEFAULT_PROPAGATION_MODE,
     gamma: float = DEFAULT_GAMMA,
     min_impact: float = DEFAULT_MIN_IMPACT,
     max_hops: int = DEFAULT_MAX_HOPS,
+    include_details: bool = True,
 ) -> dict:
-    """Run deterministic hop-bounded max-product perturbation propagation."""
+    """Run deterministic hop-bounded propagation on a pre-built impact graph."""
     gamma, min_impact, max_hops = validate_impact_params(
         {
             "gamma": gamma,
@@ -199,42 +247,70 @@ def simulate_impact(
             "max_hops": max_hops,
         }
     )
-    graph, node_weights, ordered_seeds = validate_and_build_graph(nodes, links, seeds)
+    mode = validate_propagation_mode({"propagation_mode": propagation_mode})
+    ordered_seeds = _validate_seeds_for_graph(node_weights, seeds)
 
     seeds_set = set(ordered_seeds)
     best_impact: dict[str, float] = {s: 1.0 for s in ordered_seeds}
     best_hop: dict[str, int] = {s: 0 for s in ordered_seeds}
-    best_path: dict[str, list[dict]] = {
-        s: [{"node": s, "edgeScore": None}] for s in ordered_seeds
-    }
-    frontier: dict[str, tuple[float, list[dict]]] = {
-        s: (1.0, best_path[s]) for s in ordered_seeds
+    best_path: dict[str, list[dict]] = (
+        {s: [{"node": s, "edgeScore": None}] for s in ordered_seeds}
+        if include_details
+        else {}
+    )
+    frontier: dict[str, tuple[float, frozenset[str], list[dict] | None]] = {
+        s: (1.0, frozenset((s,)), best_path[s] if include_details else None)
+        for s in ordered_seeds
     }
 
     edge_visits = 0
     for hop in range(1, max_hops + 1):
-        next_frontier: dict[str, tuple[float, list[dict]]] = {}
+        next_frontier: dict[str, tuple[float, frozenset[str], list[dict] | None]] = {}
         for u in sorted(frontier.keys()):
-            u_impact, u_path = frontier[u]
-            u_path_nodes = {step["node"] for step in u_path}
+            u_impact, u_path_nodes, u_path = frontier[u]
             for v in sorted(graph.neighbors(u)):
                 edge_visits += 1
                 if edge_visits > MAX_EDGE_VISITS:
                     raise ValueError(
                         f"Simulation exceeds maximum allowed edge visits of {MAX_EDGE_VISITS}"
                     )
-                if v in seeds_set or v in u_path_nodes:
+                if v in seeds_set:
                     continue
-                w_uv = graph[u][v]["weight"]
-                cand = u_impact * w_uv * gamma
-                if cand < min_impact:
-                    continue
-                if v not in best_impact or cand > best_impact[v]:
-                    cand_path = [*u_path, {"node": v, "edgeScore": round(w_uv, 6)}]
-                    best_impact[v] = cand
+
+                if mode == "binary_hop":
+                    if v in best_impact:
+                        continue
+                    best_impact[v] = 1.0
                     best_hop[v] = hop
-                    best_path[v] = cand_path
-                    next_frontier[v] = (cand, cand_path)
+                    if include_details:
+                        w_uv = graph[u][v]["weight"]
+                        cand_path = [
+                            *u_path,
+                            {"node": v, "edgeScore": round(w_uv, 6)},
+                        ]
+                        best_path[v] = cand_path
+                    else:
+                        cand_path = None
+                    next_frontier[v] = (1.0, u_path_nodes | {v}, cand_path)
+                else:
+                    if v in u_path_nodes:
+                        continue
+                    w_uv = graph[u][v]["weight"]
+                    cand = u_impact * w_uv * gamma
+                    if cand < min_impact:
+                        continue
+                    if v not in best_impact or cand > best_impact[v]:
+                        best_impact[v] = cand
+                        best_hop[v] = hop
+                        if include_details:
+                            cand_path = [
+                                *u_path,
+                                {"node": v, "edgeScore": round(w_uv, 6)},
+                            ]
+                            best_path[v] = cand_path
+                        else:
+                            cand_path = None
+                        next_frontier[v] = (cand, u_path_nodes | {v}, cand_path)
         if not next_frontier:
             break
         frontier = next_frontier
@@ -255,36 +331,74 @@ def simulate_impact(
     if not math.isfinite(collapse_score):
         raise ValueError("collapseScore must be finite")
 
-    impacted_by_node: dict[str, dict] = {}
-    hops_grouped: dict[int, list[dict]] = {}
-    for nid in best_impact:
-        entry = {
-            "id": nid,
-            "hop": best_hop[nid],
-            "impact": round(best_impact[nid], 6),
-            "weight": round(node_weights[nid], 6),
-            "path": best_path[nid],
-        }
-        impacted_by_node[nid] = entry
-        if best_hop[nid] >= 1:
-            hops_grouped.setdefault(best_hop[nid], []).append(entry)
+    if include_details:
+        impacted_by_node: dict[str, dict] = {}
+        hops_grouped: dict[int, list[dict]] = {}
+        for nid in best_impact:
+            entry = {
+                "id": nid,
+                "hop": best_hop[nid],
+                "impact": round(best_impact[nid], 6),
+                "weight": round(node_weights[nid], 6),
+                "path": best_path[nid],
+            }
+            impacted_by_node[nid] = entry
+            if best_hop[nid] >= 1:
+                hops_grouped.setdefault(best_hop[nid], []).append(entry)
 
-    hops = {
-        str(hop_num): sorted(items, key=lambda item: (-item["impact"], item["id"]))
-        for hop_num, items in sorted(hops_grouped.items())
-    }
+        hops = {
+            str(hop_num): sorted(
+                items, key=lambda item: (-item["impact"], item["id"])
+            )
+            for hop_num, items in sorted(hops_grouped.items())
+        }
+    else:
+        impacted_by_node = {}
+        hops = {}
 
     return {
         "seeds": ordered_seeds,
         "params": {
-            "gamma": gamma,
-            "min_impact": min_impact,
+            "propagation_mode": mode,
+            "gamma": gamma if mode == "decay" else None,
+            "min_impact": min_impact if mode == "decay" else None,
             "max_hops": max_hops,
         },
         "collapseScore": round(collapse_score, 6),
-        "impactedCount": len(impacted_by_node),
+        "impactedCount": len(best_impact),
         "totalActiveWeight": round(total_active_weight, 6),
         "impactedWeight": round(impacted_weight, 6),
         "hops": hops,
         "impactedByNode": impacted_by_node,
     }
+
+
+def simulate_impact(
+    nodes: list[dict],
+    links: list[dict],
+    seeds: list[str],
+    gamma: float = DEFAULT_GAMMA,
+    min_impact: float = DEFAULT_MIN_IMPACT,
+    max_hops: int = DEFAULT_MAX_HOPS,
+    propagation_mode: str = DEFAULT_PROPAGATION_MODE,
+) -> dict:
+    """Run deterministic hop-bounded perturbation propagation."""
+    gamma, min_impact, max_hops = validate_impact_params(
+        {
+            "gamma": gamma,
+            "min_impact": min_impact,
+            "max_hops": max_hops,
+        }
+    )
+    mode = validate_propagation_mode({"propagation_mode": propagation_mode})
+    graph, node_weights = build_impact_graph(nodes, links)
+    return simulate_impact_on_graph(
+        graph,
+        node_weights,
+        seeds,
+        propagation_mode=mode,
+        gamma=gamma,
+        min_impact=min_impact,
+        max_hops=max_hops,
+        include_details=True,
+    )

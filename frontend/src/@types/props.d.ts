@@ -4,6 +4,7 @@ import { Missing, threshMap } from "./global";
 import { SupportedLayout, SupportedNodeColor, SupportedNodeSize, SupportedOpacity } from "../common/GraphSettings";
 import { Drug_Info, ICustomNode } from "./graphs";
 import { ImpactResponse } from "./impact";
+import { OptimizerResponse } from "./optimizer";
 /*
   This file define all the props interface - the argument for components.
 */
@@ -61,8 +62,11 @@ export interface IPanelProps {
   impactResult?: ImpactResponse | null;
   impactLoading?: boolean;
   impactError?: string | null;
-  onSimulateImpact?: (seedId: string) => void;
+  onSimulateImpact?: (seedId: string | string[]) => void;
   onClearImpact?: () => void;
+  optimizerResult?: OptimizerResponse | null;
+  excludedIds?: string[];
+  onToggleExcludeNode?: (nodeId: string) => void;
 }
 
 export interface IGraphProps {
@@ -74,8 +78,11 @@ export interface IGraphProps {
   impactResult?: ImpactResponse | null;
   impactLoading?: boolean;
   impactError?: string | null;
-  onSimulateImpact?: (seedId: string) => void;
+  onSimulateImpact?: (seedId: string | string[]) => void;
   onClearImpact?: () => void;
+  optimizerResult?: OptimizerResponse | null;
+  excludedIds?: string[];
+  onToggleExcludeNode?: (nodeId: string) => void;
 }
 
 export interface IStepsBarProps {

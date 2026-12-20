@@ -1,8 +1,9 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import cytoscape from "cytoscape";
 import { ImpactResponse } from "../@types/impact";
+import { OptimizerResponse } from "../@types/optimizer";
 import { supportedSettings } from "../common/GraphSettings";
 
 jest.mock("idb-keyval", () => ({
@@ -23,8 +24,10 @@ jest.mock(
 );
 
 let capturedGraphProps: any = null;
+let capturedGraphBarProps: any = null;
 const mockGetGraphOfVector = jest.fn();
 const mockSimulateImpact = jest.fn();
+const mockOptimizeTargets = jest.fn();
 
 jest.mock("./Cytoscapejs", () => {
   const actual = jest.requireActual("./Cytoscapejs");
@@ -55,10 +58,21 @@ jest.mock("../common/impact", () => {
   };
 });
 
+jest.mock("../common/optimizer", () => {
+  const actual = jest.requireActual("../common/optimizer");
+  return {
+    ...actual,
+    optimizeTargets: (...args: any[]) => mockOptimizeTargets(...args),
+  };
+});
+
 jest.mock("../bars/VectorsButtons", () => () => (
   <div data-testid="vectors-buttons" />
 ));
-jest.mock("../bars/GraphBar", () => () => <div data-testid="graph-bar" />);
+jest.mock("../bars/GraphBar", () => (props: any) => {
+  capturedGraphBarProps = props;
+  return <div data-testid="graph-bar" />;
+});
 jest.mock("../components/Loading", () => () => (
   <div data-testid="loading-component" />
 ));
@@ -108,10 +122,13 @@ jest.mock("little-state-machine", () => {
 });
 
 import Result from "../steps/ResultS";
+import Panel from "./Panel";
 import {
   applyCascadeClassesToCy,
+  applyOptimizerClassesToCy,
   CASCADE_STYLES,
   CytoscapeStyle,
+  OPTIMIZER_STYLES,
   updateEdgeOpacityInStyles,
 } from "./Cytoscapejs";
 
@@ -260,6 +277,136 @@ describe("Cytoscape cascade visualization and style helpers", () => {
 
     cy.destroy();
   });
+
+  test("updateEdgeOpacityInStyles preserves both CASCADE_STYLES and OPTIMIZER_STYLES", () => {
+    const initialStyles: CytoscapeStyle[] = [
+      { selector: "node", style: { "background-color": "data(color)" } },
+      {
+        selector: "edge",
+        style: {
+          "line-color": "data(color)",
+          opacity: supportedSettings.opacities.NORMAL,
+        },
+      },
+      ...CASCADE_STYLES,
+      ...OPTIMIZER_STYLES,
+    ];
+
+    const updated = updateEdgeOpacityInStyles(
+      initialStyles,
+      supportedSettings.opacities.LOW
+    );
+
+    expect(updated[1].style.opacity).toBe(supportedSettings.opacities.LOW);
+    expect(updated.slice(2).map((s) => s.selector)).toEqual([
+      ...CASCADE_STYLES.map((s) => s.selector),
+      ...OPTIMIZER_STYLES.map((s) => s.selector),
+    ]);
+  });
+
+  test("applyOptimizerClassesToCy and applyCascadeClassesToCy compose cleanly without overwriting each other or Sprint 1 data", () => {
+    const cy = cytoscape({
+      headless: true,
+      styleEnabled: true,
+      elements: [
+        {
+          data: {
+            id: "BOTH",
+            color: "#f9931f",
+            pie1Size: 50,
+            pie1Color: "#0047AB",
+            borderWidth: "3px",
+            borderStyle: "dashed",
+            borderColor: "#111827",
+          },
+        },
+        { data: { id: "UNCON", color: "#0047AB" } },
+        { data: { id: "DRUG", color: "#0047AB" } },
+        { data: { id: "EX", color: "#ff0000" } },
+        { data: { id: "E1", source: "BOTH", target: "DRUG" } },
+      ],
+    });
+
+    const impactResult: ImpactResponse = {
+      seeds: ["BOTH"],
+      params: { propagation_mode: "decay", gamma: 0.7, min_impact: 0.15, max_hops: 3 },
+      collapseScore: 50,
+      impactedCount: 2,
+      totalActiveWeight: 4,
+      impactedWeight: 2,
+      hops: {},
+      impactedByNode: {
+        BOTH: { id: "BOTH", hop: 0, impact: 1, weight: 1, path: [{ node: "BOTH", edgeScore: null }] },
+        DRUG: { id: "DRUG", hop: 1, impact: 0.6, weight: 1, path: [{ node: "BOTH", edgeScore: null }, { node: "DRUG", edgeScore: 0.9 }] },
+      },
+    };
+
+    const optimizerResult: OptimizerResponse = {
+      params: {
+        propagation_mode: "decay",
+        gamma: 0.7,
+        min_impact: 0.15,
+        max_hops: 3,
+        max_targets: 2,
+        excluded_ids: ["EX"],
+      },
+      totalActiveWeight: 4,
+      nodeCount: 4,
+      druggableNodeCount: 2,
+      unconstrained: {
+        targets: [],
+        targetIds: ["BOTH", "UNCON"],
+        targetCount: 2,
+        collapseScore: 75,
+        impactedWeight: 3,
+        impactedCount: 3,
+        solver: "branch_and_bound",
+      },
+      druggableConstrained: {
+        targets: [],
+        targetIds: ["BOTH", "DRUG"],
+        targetCount: 2,
+        collapseScore: 65,
+        impactedWeight: 2.6,
+        impactedCount: 2,
+        solver: "branch_and_bound",
+      },
+      druggabilityGap: {
+        collapseScoreDelta: 10,
+        targetCountDelta: 0,
+        droppedKeyTargets: [],
+      },
+    };
+
+    applyCascadeClassesToCy(cy, impactResult);
+    applyOptimizerClassesToCy(cy, optimizerResult, ["EX"]);
+
+    expect(cy.$("#BOTH").hasClass("cascade-seed")).toBe(true);
+    expect(cy.$("#BOTH").hasClass("optimizer-target-both")).toBe(true);
+    expect(cy.$("#UNCON").hasClass("cascade-dimmed")).toBe(true);
+    expect(cy.$("#UNCON").hasClass("optimizer-target-unconstrained")).toBe(true);
+    expect(cy.$("#DRUG").hasClass("cascade-hop-1")).toBe(true);
+    expect(cy.$("#DRUG").hasClass("optimizer-target-druggable")).toBe(true);
+    expect(cy.$("#EX").hasClass("optimizer-excluded")).toBe(true);
+
+    // Sprint 1 pie/border data remain untouched
+    expect(cy.$("#BOTH").data("pie1Size")).toBe(50);
+    expect(cy.$("#BOTH").data("borderStyle")).toBe("dashed");
+
+    // Clearing optimizer never clears cascade classes
+    applyOptimizerClassesToCy(cy, null, []);
+    expect(cy.$("#BOTH").hasClass("cascade-seed")).toBe(true);
+    expect(cy.$("#BOTH").hasClass("optimizer-target-both")).toBe(false);
+
+    // Re-apply optimizer and clear cascade: optimizer classes remain intact
+    applyOptimizerClassesToCy(cy, optimizerResult, ["EX"]);
+    applyCascadeClassesToCy(cy, null);
+    expect(cy.$("#BOTH").hasClass("cascade-seed")).toBe(false);
+    expect(cy.$("#BOTH").hasClass("optimizer-target-both")).toBe(true);
+    expect(cy.$("#EX").hasClass("optimizer-excluded")).toBe(true);
+
+    cy.destroy();
+  });
 });
 
 describe("ResultS isolated cascade loading and error state", () => {
@@ -313,5 +460,213 @@ describe("ResultS isolated cascade loading and error state", () => {
     expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
     expect(screen.queryByTestId("loading-component")).not.toBeInTheDocument();
     expect(screen.queryByTestId("error-screen")).not.toBeInTheDocument();
+  });
+
+  test("ResultS supports multi-seed simulateImpact, isolated optimizer error/loading, rapid exclude toggles, and clearing optimizer on getGraphData", async () => {
+    mockGetGraphOfVector.mockResolvedValue({
+      missingNodes: [],
+      alternatives: [],
+      graphData: {
+        nodes: [
+          { id: "TP53", size: 2, drug: [1] },
+          { id: "MDM2", size: 1.5, drug: [] },
+        ],
+        links: [{ source: "TP53", target: "MDM2", score: 0.9 }],
+        drugs: {},
+      },
+    });
+    mockSimulateImpact.mockResolvedValue({
+      seeds: ["TP53", "MDM2"],
+      params: { propagation_mode: "binary_hop", gamma: null, min_impact: null, max_hops: 3 },
+      collapseScore: 100,
+      impactedCount: 2,
+      totalActiveWeight: 3.5,
+      impactedWeight: 3.5,
+      hops: {},
+      impactedByNode: {},
+    });
+
+    let rejectOptimizer!: (err: Error) => void;
+    mockOptimizeTargets.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOptimizer = reject;
+        })
+    );
+
+    render(<Result step={3} goNextStep={jest.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    });
+
+    // Switch propagation mode to binary_hop and trigger multi-seed simulateImpact
+    fireEvent.change(screen.getByLabelText("Propagation Mode"), {
+      target: { value: "binary_hop" },
+    });
+
+    await act(async () => {
+      await capturedGraphProps.onSimulateImpact(["TP53", "MDM2"]);
+    });
+
+    expect(mockSimulateImpact).toHaveBeenCalledWith(
+      expect.any(Object),
+      ["TP53", "MDM2"],
+      expect.objectContaining({ propagation_mode: "binary_hop", max_hops: 3 }),
+      expect.any(Object)
+    );
+
+    // Trigger pending optimizer request -> stays mounted without LoadingComponent/ErrorScreen
+    fireEvent.click(screen.getByText("Run Optimizer"));
+    expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    expect(screen.queryByTestId("loading-component")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("error-screen")).not.toBeInTheDocument();
+    expect(screen.getByText("Optimizing...")).toBeDisabled();
+
+    await act(async () => {
+      rejectOptimizer(new Error("Optimizer failed"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Optimizer failed");
+    });
+    expect(screen.queryByTestId("error-screen")).not.toBeInTheDocument();
+
+    // Now return a valid optimizer result
+    const mockOptRes: OptimizerResponse = {
+      params: {
+        propagation_mode: "binary_hop",
+        gamma: null,
+        min_impact: null,
+        max_hops: 3,
+        max_targets: 3,
+        excluded_ids: [],
+      },
+      totalActiveWeight: 3.5,
+      nodeCount: 2,
+      druggableNodeCount: 1,
+      unconstrained: {
+        targets: [
+          {
+            id: "TP53",
+            weight: 2,
+            drugCount: 1,
+            drugIds: [1],
+            soloCollapseScore: 100,
+            marginalCollapsePct: 100,
+          },
+        ],
+        targetIds: ["TP53"],
+        targetCount: 1,
+        collapseScore: 100,
+        impactedWeight: 3.5,
+        impactedCount: 2,
+        solver: "branch_and_bound",
+      },
+      druggableConstrained: {
+        targets: [
+          {
+            id: "TP53",
+            weight: 2,
+            drugCount: 1,
+            drugIds: [1],
+            soloCollapseScore: 100,
+            marginalCollapsePct: 100,
+          },
+        ],
+        targetIds: ["TP53"],
+        targetCount: 1,
+        collapseScore: 100,
+        impactedWeight: 3.5,
+        impactedCount: 2,
+        solver: "branch_and_bound",
+      },
+      druggabilityGap: {
+        collapseScoreDelta: 0,
+        targetCountDelta: 0,
+        droppedKeyTargets: [],
+      },
+    };
+    mockOptimizeTargets.mockResolvedValue(mockOptRes);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Run Optimizer"));
+    });
+
+    await waitFor(() => {
+      expect(capturedGraphProps.optimizerResult).toEqual(mockOptRes);
+    });
+
+    // Rapid double toggle on TP53 then single toggle on MDM2 without re-render between calls
+    await act(async () => {
+      capturedGraphProps.onToggleExcludeNode("TP53");
+      capturedGraphProps.onToggleExcludeNode("TP53");
+      capturedGraphProps.onToggleExcludeNode("MDM2");
+    });
+
+    await waitFor(() => {
+      expect(capturedGraphProps.excludedIds).toEqual(["MDM2"]);
+    });
+
+    // Changing thresholds triggers getGraphData -> handleClearOptimizer(true) resets result & excludedIds
+    await act(async () => {
+      capturedGraphBarProps.setThresholds({ pos: 0.25, neg: -0.25 });
+    });
+
+    await waitFor(() => {
+      expect(capturedGraphProps.optimizerResult).toBeNull();
+      expect(capturedGraphProps.excludedIds).toEqual([]);
+    });
+  });
+
+  test("Panel renders Druggable vs No Drug badge and Exclude/Include toggle callback", () => {
+    const onToggle = jest.fn();
+    const { rerender } = render(
+      <Panel
+        node={{
+          id: "TP53",
+          string_name: "TP53",
+          info: "",
+          color: "#0047AB",
+          size: 2,
+          drug: [101, 102],
+          links: [],
+          linksWeights: 1,
+        }}
+        drugs={[]}
+        organism={{ value: 9606, label: "Human" }}
+        onClickClose={jest.fn()}
+        excludedIds={[]}
+        onToggleExcludeNode={onToggle}
+      />
+    );
+
+    expect(screen.getByText("Druggable (2)")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Exclude from Optimizer"));
+    expect(onToggle).toHaveBeenCalledWith("TP53");
+
+    rerender(
+      <Panel
+        node={{
+          id: "MDM2",
+          string_name: "MDM2",
+          info: "",
+          color: "#ff0000",
+          size: -1,
+          drug: [],
+          links: [],
+          linksWeights: 1,
+        }}
+        drugs={[]}
+        organism={{ value: 9606, label: "Human" }}
+        onClickClose={jest.fn()}
+        excludedIds={["MDM2"]}
+        onToggleExcludeNode={onToggle}
+      />
+    );
+
+    expect(screen.getByText("No Drug")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Include in Optimizer"));
+    expect(onToggle).toHaveBeenCalledWith("MDM2");
   });
 });

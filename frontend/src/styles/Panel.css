@@ -127,3 +127,59 @@
     margin: 4px 0 8px 18px;
     padding: 0;
 }
+
+.optimizer-panel-section {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #d1d5db;
+    font-family: sans-serif;
+    font-size: 13px;
+}
+
+.optimizer-panel-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+
+.optimizer-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.optimizer-badge-druggable {
+    background-color: #d1fae5;
+    color: #065f46;
+    border: 1px solid #6ee7b7;
+}
+
+.optimizer-badge-nodrug {
+    background-color: #f3f4f6;
+    color: #374151;
+    border: 1px solid #d1d5db;
+}
+
+.optimizer-exclude-btn {
+    background-color: #eff6ff;
+    color: #1e40af;
+    border: 1px solid #93c5fd;
+    border-radius: 4px;
+    padding: 4px 8px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.optimizer-exclude-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.optimizer-panel-roles {
+    margin-top: 6px;
+}
