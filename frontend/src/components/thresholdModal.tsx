@@ -34,6 +34,7 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onCo
     backgroundColor: '#fff',
     height: '80%',
     width: '40%',
+    minWidth: 'min(560px, 90vw)',
     padding: '20px', // Increase padding for a larger modal
     borderRadius: '8px', // Add rounded corners if desired
     boxShadow: '0 0 10px rgba(0, 0, 0, 0.3)', // Add a subtle shadow
@@ -114,15 +115,15 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onCo
   
   return (
     <div style={modalStyle}>
-      <div style={{height: '100%', width: '100%'}}>
+      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', minHeight: 0 }}>
         <div className="formWrapper">
           {renderInputFields()}
         </div>
 
-        {validationError && <p className="detail-error">{validationError}</p>}
+        {validationError && <p className="detail-error" style={{ flexShrink: 0, marginTop: '8px' }}>{validationError}</p>}
 
         {/* Buttons at the bottom */}
-          <div style={{ marginTop: '20px', display: 'flex', flexDirection: 'row', justifyContent: 'center', alignItems: 'center'}}>
+          <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '8px', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>
               <button type="button" className="btn btn--outline btn--wide" onClick={onClose}>CANCEL</button>
               <button type="button" className="btn btn--primary btn--wide" onClick={handleConfirm}>CONFIRM</button>
           </div>

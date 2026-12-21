@@ -1,4 +1,5 @@
 import { FC } from "react";
+import { createPortal } from "react-dom";
 import { Drug_Info } from "../@types/graphs";
 import DrugDetailModal from "./DrugDetailModal";
 import { IPanelProps } from "../@types/props";
@@ -355,13 +356,18 @@ const Panel: FC<IPanelProps> = ({
           </div>
         )}
       </div>
-      {isDrugDetailModalOpen && Array.isArray(drugs) && drugs.length > 0 && (
-        <DrugDetailModal
-          data={drugs}
-          main_target={String(node?.id)}
-          exitModal={() => setIsDrugDetailModalOpen(false)}
-        />
-      )}
+      {isDrugDetailModalOpen &&
+        Array.isArray(drugs) &&
+        drugs.length > 0 &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <DrugDetailModal
+            data={drugs}
+            main_target={String(node?.id)}
+            exitModal={() => setIsDrugDetailModalOpen(false)}
+          />,
+          document.body
+        )}
     </div>
   );
 };

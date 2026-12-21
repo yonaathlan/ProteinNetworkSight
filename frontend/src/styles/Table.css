@@ -27,6 +27,7 @@
 
   display: flex;         /* 👈 key change */
   flex-direction: column;
+  z-index: 1100;
 }
 
 .right{

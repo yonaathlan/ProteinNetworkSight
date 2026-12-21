@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useStateMachine } from "little-state-machine";
 import { threshMap } from "../@types/global";
+import "../styles/FileDetails.css";
 import "../styles/TooManyModal.css";
 import { updateThresholds, updateTooManyModal } from "../common/UpdateActions";
 import { MAX_NODES_PER_GRAPH } from "../Constants";
@@ -105,12 +106,12 @@ const TooManyModal = ({
           Note: This message appears when a graph exceeds {MAX_NODES_PER_GRAPH}{" "}
           nodes. The limit is applied individually to each graph.
         </p>
-        <div className="threashold-row">
-          <label className="thresholdTitle" htmlFor="positiveThreshold">
+        <div className="tooManyModal-threshold-row">
+          <label className="thresholdTitle" htmlFor="tooManyPositiveThreshold">
             Positive Threshold:{" "}
           </label>
           <input
-            id="positiveThreshold"
+            id="tooManyPositiveThreshold"
             type="number"
             step="any"
             className="text-input"
@@ -125,12 +126,12 @@ const TooManyModal = ({
               });
             }}
           />
-          <label className="thresholdTitle" htmlFor="negativeThreshold">
+          <label className="thresholdTitle" htmlFor="tooManyNegativeThreshold">
             Negative Threshold:{" "}
           </label>
 
           <input
-            id="negativeThreshold"
+            id="tooManyNegativeThreshold"
             type="number"
             step="any"
             className="text-input"
@@ -152,6 +153,8 @@ const TooManyModal = ({
             marginTop: "20px",
             display: "flex",
             flexDirection: "row",
+            flexWrap: "wrap",
+            gap: "8px",
             justifyContent: "center",
             alignItems: "center",
           }}

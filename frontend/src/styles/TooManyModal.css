@@ -26,6 +26,9 @@
   padding: 20px;
   border-radius: 50px;
   border: 2px solid black;
+  max-width: min(650px, 90%);
+  max-height: 90%;
+  overflow-y: auto;
   /* max-width: 600px; */
 }
 
@@ -45,3 +48,25 @@
     border-radius: 50px;
     border: 5px solid black;
 } */
+
+.tooManyModal-threshold-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 16px;
+}
+
+.tooManyModal-threshold-row label {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.tooManyModal-threshold-row .text-input {
+  width: 110px;
+  height: 40px;
+  margin-top: 0;
+}
