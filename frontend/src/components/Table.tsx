@@ -48,7 +48,7 @@ const baseSuffixColumns: ColumnConfig[] = [
   {
     field: "Weighted Node Degree",
     value: (node: ICustomNode) =>
-      node.linksWeights ? Number(node.linksWeights.toFixed(3)) : 0,
+      Number.isFinite(node.linksWeights) ? Number(node.linksWeights.toFixed(3)) : 0,
     type: "number",
     explanation: "The sum of the probability of the node connections",
   },
@@ -65,7 +65,7 @@ const baseSuffixColumns: ColumnConfig[] = [
   {
     field: "Final Score",
     value: (node: ICustomNode) =>
-      node.linksWeights && node.size
+      Number.isFinite(node.linksWeights) && Number.isFinite(node.size)
         ? Number(((node.linksWeights + Math.abs(node.size)) / 2).toFixed(3))
         : 0,
     type: "number",
@@ -231,8 +231,44 @@ const TableComponent: FC<{
         enableBrowserTooltips={true}
         components={{
           twoLineCell: TwoLineCell,
+          expandableCell: ExpandableCell,
         }}
       />
+    </div>
+  );
+};
+
+const ExpandableCell = (props: any) => {
+  const [expanded, setExpanded] = useState(false);
+  const PREVIEW_LENGTH = 100;
+  const text = props.value == null ? "" : String(props.value);
+
+  if (!text || text.length <= PREVIEW_LENGTH) {
+    return <span>{text}</span>;
+  }
+
+  return (
+    <div style={{ whiteSpace: "normal", lineHeight: "1.4", padding: "4px 0" }}>
+      <span>{expanded ? text : `${text.slice(0, PREVIEW_LENGTH)}…`}</span>
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          setExpanded((prev) => !prev);
+        }}
+        style={{
+          marginLeft: 6,
+          padding: "1px 6px",
+          fontSize: "11px",
+          cursor: "pointer",
+          border: "1px solid #aaa",
+          borderRadius: 3,
+          background: "#f5f5f5",
+          color: "#333",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {expanded ? "Less" : "More"}
+      </button>
     </div>
   );
 };

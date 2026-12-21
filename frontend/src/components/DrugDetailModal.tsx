@@ -5,6 +5,7 @@ import "ag-grid-community/dist/styles/ag-grid.css";
 import "ag-grid-community/dist/styles/ag-theme-alpine.css";
 import "../styles/Table.css";
 import { Drug_Info } from "../@types/graphs";
+import { formatCsvCell, sanitizeFilename } from "../common/safeObject";
 
 // --- Expandable cell renderer for long text ---
 const ExpandableCellRenderer: FC<ICellRendererParams> = ({ value }) => {
@@ -137,7 +138,8 @@ const columns: { [key: string]: ColumnConfig } = {
     explanation: "Year of approval",
   },
   "Targets in Network": {
-    value: (drug: Drug_Info) => String(drug.targets.join(", ")),
+    value: (drug: Drug_Info) =>
+      Array.isArray(drug.targets) ? drug.targets.join(", ") : "",
     type: "string",
     flex: 1,
     cellRenderer: ExpandableCellRenderer,
@@ -195,10 +197,7 @@ const DrugDetailModal: FC<{ data: Drug_Info[], main_target: string, exitModal: (
   }
 
   useEffect(() => {
-    data.forEach((node) => {
-      const row = buildRow(node);
-      setRowData((prev) => [...prev, row]);
-    });
+    setRowData(Array.isArray(data) ? data.map((node) => buildRow(node)) : []);
   }, [data]);
 
   const defaultColDef = {
@@ -212,17 +211,24 @@ const DrugDetailModal: FC<{ data: Drug_Info[], main_target: string, exitModal: (
   };
 
   const downloadTable = () => {
-    const columns_names: string[] = Object.keys(columns);
-    const csv = columns_names.join(",") + "\n" + rowData.map((row) => {
-      row["Targets in Network"] = "\"" + row["Targets in Network"] + "\"";
-      return Object.values(row).join(",");
-    }).join("\n");
+    const columnsNames: string[] = Object.keys(columns);
+    const headerLine = columnsNames.map((col) => formatCsvCell(col)).join(",");
+    const dataLines = rowData.map((row) =>
+      columnsNames
+        .map((col) => formatCsvCell(row[col as columnsKey]))
+        .join(",")
+    );
+    const csv = headerLine + "\n" + dataLines.join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "drugs_targeting_" + main_target + ".csv";
-    link.click();
+    try {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "drugs_targeting_" + sanitizeFilename(main_target) + ".csv";
+      link.click();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   };
 
   return (

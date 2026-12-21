@@ -19,6 +19,7 @@ import LoadingBarComponent from "./LoadingBar";
 import TooManyModal from "./tooManyPopUp";
 
 import { getGraphOfVector } from '../common/Helpers';
+import { isSafeKey, safeGet, safeSet, sanitizeFilename } from "../common/safeObject";
 
 type FileEntry = {
   filename: string;
@@ -49,34 +50,40 @@ const SaveGraphs = forwardRef((props, ref) => {
     });
 
     const [applyAllStatus, setApplyAllStatus] = useState<GraphSettings>(copySettings(baseDownloadAllGraphSetting, false));
-    const [graphsStatus, setGraphsStatus] = useState<GraphsStatus>({});
+    const [graphsStatus, setGraphsStatus] = useState<GraphsStatus>(() => Object.create(null));
     const [usePresetWhenPossible, setUsePresetWhenPossible] = useState<boolean>(false);
 
+    const initialVector = state.vectorsHeaders?.[0];
+    const initialThresholds = initialVector
+        ? safeGet(state.thresholds, initialVector)
+        : undefined;
     const [thresholds, setThresholds] = useState<threshMap>({
-        pos: state.thresholds[state.vectorsHeaders[0]].pos,
-        neg: state.thresholds[state.vectorsHeaders[0]].neg,
+        pos: initialThresholds?.pos ?? 0,
+        neg: initialThresholds?.neg ?? 0,
     });
 
     const [currGraphBuildIdx, setCurrGraphBuildIdx] = useState<number | null>(null);
     const [currGraphData, setCurrGraphData] = useState<ICustomGraphData | null>(null);
     const [currGraphRef, setCurrGraphRef] = useState<graphRef>(React.createRef<graphRef>() as graphRef);
 
-    const allGraphData = useRef<ICustomAllGraphData>({});
+    const allGraphData = useRef<ICustomAllGraphData>(Object.create(null));
     const graphIdxRef = useRef<number>(0);
     const phaseRef = useRef<BuildPhase>(BuildPhase.IDLE);
+    const pausedForTooManyRef = useRef<boolean>(false);
     const numApplyedRef = useRef<number>(0);
     const blobsRef = useRef<(Blob | null)[]>([]);
 
     const getData = async () => {
-        let newGraphStatus: GraphsStatus = {};
+        let newGraphStatus: GraphsStatus = Object.create(null);
 
         for (const header of state.vectorsHeaders) {
+            if (!isSafeKey(header)) continue;
             let graphLayout = await get(header + "_layout");
+            const statusEntry = copySettings(baseDownloadAllGraphSetting, Boolean(graphLayout));
             if (graphLayout) {
                 console.log("found layout for " + header + " in memory");
-                newGraphStatus[header] = copySettings(baseDownloadAllGraphSetting, true);
                 if (graphLayout.layout === supportedSettings.layouts.PRESET) {
-                    newGraphStatus[header].Layout.options.push(presetOption);
+                    statusEntry.Layout.options.push(presetOption);
                 }
 
                 const layoutOption = getWindowSelectItemByValue('layouts', graphLayout.layout);
@@ -85,29 +92,29 @@ const SaveGraphs = forwardRef((props, ref) => {
                 const posNodeColorOption = getWindowSelectItemByValue('nodeColors', graphLayout.color.pos);
                 const negNodeColorOption = getWindowSelectItemByValue('nodeColors', graphLayout.color.neg);
 
-                newGraphStatus[header].Layout.saved = layoutOption || newGraphStatus[header].Layout.default;
-                newGraphStatus[header].NodeSize.saved = nodeSizeOption || newGraphStatus[header].NodeSize.default;
-                newGraphStatus[header].Opacity.saved = opacityOption || newGraphStatus[header].Opacity.default;
-                newGraphStatus[header].PosNodeColor.saved = posNodeColorOption || newGraphStatus[header].PosNodeColor.default;
-                newGraphStatus[header].NegNodeColor.saved = negNodeColorOption || newGraphStatus[header].NegNodeColor.default;
+                statusEntry.Layout.saved = layoutOption || statusEntry.Layout.default;
+                statusEntry.NodeSize.saved = nodeSizeOption || statusEntry.NodeSize.default;
+                statusEntry.Opacity.saved = opacityOption || statusEntry.Opacity.default;
+                statusEntry.PosNodeColor.saved = posNodeColorOption || statusEntry.PosNodeColor.default;
+                statusEntry.NegNodeColor.saved = negNodeColorOption || statusEntry.NegNodeColor.default;
 
-                newGraphStatus[header].Layout.current = newGraphStatus[header].Layout.saved;
-                newGraphStatus[header].NodeSize.current = newGraphStatus[header].NodeSize.saved;
-                newGraphStatus[header].Opacity.current = newGraphStatus[header].Opacity.saved;
-                newGraphStatus[header].PosNodeColor.current = newGraphStatus[header].PosNodeColor.saved;
-                newGraphStatus[header].NegNodeColor.current = newGraphStatus[header].NegNodeColor.saved;
+                statusEntry.Layout.current = statusEntry.Layout.saved;
+                statusEntry.NodeSize.current = statusEntry.NodeSize.saved;
+                statusEntry.Opacity.current = statusEntry.Opacity.saved;
+                statusEntry.PosNodeColor.current = statusEntry.PosNodeColor.saved;
+                statusEntry.NegNodeColor.current = statusEntry.NegNodeColor.saved;
 
             }
             else{
                 console.log("no layout for " + header + " in memory");
-                newGraphStatus[header] = copySettings(baseDownloadAllGraphSetting, false);
-                newGraphStatus[header].Layout.current = newGraphStatus[header].Layout.default;
-                newGraphStatus[header].NodeSize.current = newGraphStatus[header].NodeSize.default;
-                newGraphStatus[header].Opacity.current = newGraphStatus[header].Opacity.default;
-                newGraphStatus[header].PosNodeColor.current = newGraphStatus[header].PosNodeColor.default;
-                newGraphStatus[header].NegNodeColor.current = newGraphStatus[header].NegNodeColor.default;
+                statusEntry.Layout.current = statusEntry.Layout.default;
+                statusEntry.NodeSize.current = statusEntry.NodeSize.default;
+                statusEntry.Opacity.current = statusEntry.Opacity.default;
+                statusEntry.PosNodeColor.current = statusEntry.PosNodeColor.default;
+                statusEntry.NegNodeColor.current = statusEntry.NegNodeColor.default;
             }
-            newGraphStatus[header].fileType.current = newGraphStatus[header].fileType.default;
+            statusEntry.fileType.current = statusEntry.fileType.default;
+            safeSet(newGraphStatus, header, statusEntry);
         }
 
         console.log("graphs status: ", newGraphStatus);
@@ -118,21 +125,27 @@ const SaveGraphs = forwardRef((props, ref) => {
     function kickOffBuild() {
         console.log("kickOffBuild");
         const vector = state.vectorsHeaders[graphIdxRef.current];
+        if (!vector) return;
+        const vecThreshArg = safeGet(state.thresholds, vector) ?? { pos: 0, neg: 0 };
         getGraphOfVector(
             vector,
-            state.thresholds[vector],
+            vecThreshArg,
             state.scoreThreshold,
-            state.tooManyModal[vector] < 0,
+            (safeGet(state.tooManyModal, vector) ?? 0) < 0,
             handleData,
             handleError,
-            state.normalization?.[vector] ?? "none",
-            state.normalizationParams?.[vector]
+            safeGet(state.normalization, vector) ?? "none",
+            safeGet(state.normalizationParams, vector)
         ).then((res) => {
             if (typeof res === "number") {
                 console.log("too many modal: " + res);
                 console.log(vector);
-                actions.updateTooManyModal({ tooManyModal: { ...state.tooManyModal, [vector]: res } });
-                setThresholds({...state.thresholds[vector]});
+                pausedForTooManyRef.current = true;
+                const nextTooMany = { ...state.tooManyModal };
+                safeSet(nextTooMany, vector, res);
+                actions.updateTooManyModal({ tooManyModal: nextTooMany });
+                const vecThresh = safeGet(state.thresholds, vector);
+                setThresholds(vecThresh ? { ...vecThresh } : { pos: 0, neg: 0 });
                 return;
             }
     
@@ -140,12 +153,15 @@ const SaveGraphs = forwardRef((props, ref) => {
     
             if (res.graphData) {
                 console.log("graph data: ", res.graphData);
-                allGraphData.current[vector] = res.graphData;
+                safeSet(allGraphData.current, vector, res.graphData);
                 phaseRef.current = BuildPhase.APPLY_SETTINGS;
                 setCurrGraphRef(React.createRef<graphRef>() as graphRef);
                 setCurrGraphData(res.graphData);
                 setCurrGraphBuildIdx(graphIdxRef.current);
-                setThresholds(state.thresholds[graphIdxRef.current]);
+                const vecThresh = safeGet(state.thresholds, vector);
+                if (vecThresh) {
+                    setThresholds(vecThresh);
+                }
             }
         });
     }
@@ -160,16 +176,26 @@ const SaveGraphs = forwardRef((props, ref) => {
             };
         });
 
-        allGraphData.current[vector] = tempGraphData;
+        if (vector) {
+            safeSet(allGraphData.current, vector, tempGraphData);
+        }
         phaseRef.current = BuildPhase.APPLY_SETTINGS;
         setCurrGraphRef(React.createRef<graphRef>() as graphRef);
         setCurrGraphData(tempGraphData);
         setCurrGraphBuildIdx(graphIdxRef.current);
-        setThresholds(state.thresholds[graphIdxRef.current]);
+        const vecThresh = safeGet(state.thresholds, vector);
+        if (vecThresh) {
+            setThresholds(vecThresh);
+        }
     }
 
     useImperativeHandle(ref, () => ({
         getFormData: async () => {
+            pausedForTooManyRef.current = false;
+            if (state.vectorsHeaders.length === 0) {
+                actions.updateIsLoading({ isLoading: false });
+                return;
+            }
             actions.updateIsLoading({ isLoading: true });
 
             console.log("starting process")
@@ -185,17 +211,30 @@ const SaveGraphs = forwardRef((props, ref) => {
 
     const finishAllGraphs = () => {
         zipBlobs(
-            blobsRef.current.map((blob, i) => ({
-                filename: state.vectorsHeaders[i] + "." + graphsStatus[state.vectorsHeaders[i] as keyof GraphsStatus].fileType.current?.value,
-                blob: blob as Blob
-            }))
+            blobsRef.current.map((blob, i) => {
+                const vecHeader = state.vectorsHeaders[i];
+                const vecStatus = vecHeader ? safeGet(graphsStatus, vecHeader) : undefined;
+                const ext =
+                    vecStatus?.fileType?.current?.value ??
+                    vecStatus?.fileType?.default?.value ??
+                    "png";
+                const safeBase = sanitizeFilename(vecHeader ?? `graph_${i}`);
+                const safeExt = sanitizeFilename(String(ext));
+                return {
+                    filename: `${safeBase}.${safeExt}`,
+                    blob: blob as Blob
+                };
+            })
         ).then((zipBlob) => {
             const url = URL.createObjectURL(zipBlob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = state.fileName.split(".")[0] + "_graphs.zip";
-            a.click();
-            URL.revokeObjectURL(url);
+            try {
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = sanitizeFilename((state.fileName ?? "graphs").split(".")[0]) + "_graphs.zip";
+                a.click();
+            } finally {
+                URL.revokeObjectURL(url);
+            }
         });
     }
 
@@ -238,8 +277,9 @@ const SaveGraphs = forwardRef((props, ref) => {
             return;
         }
 
-        const thisGraph = graphsStatus[state.vectorsHeaders[idx] as keyof GraphsStatus];
-        console.log("header", state.vectorsHeaders[idx])
+        const currentHeader = state.vectorsHeaders[idx];
+        const thisGraph = currentHeader ? safeGet(graphsStatus, currentHeader) : undefined;
+        console.log("header", currentHeader)
         console.log("thisGraph", thisGraph);
         switch (phaseRef.current) {
 
@@ -253,7 +293,7 @@ const SaveGraphs = forwardRef((props, ref) => {
 
             case BuildPhase.APPLY_POS_COLOR: {
                 console.log("APPLY_POS_COLOR", idx);
-                ref.applyNodeColor('pos', thisGraph.PosNodeColor.current?.value);
+                ref.applyNodeColor('pos', thisGraph?.PosNodeColor.current?.value ?? baseDownloadAllGraphSetting.PosNodeColor.default.value);
                 phaseRef.current = BuildPhase.APPLY_NEG_COLOR;
                 ref.layoutRender();
                 return;
@@ -261,7 +301,7 @@ const SaveGraphs = forwardRef((props, ref) => {
 
             case BuildPhase.APPLY_NEG_COLOR: {
                 console.log("APPLY_NEG_COLOR", idx);
-                ref.applyNodeColor('neg', thisGraph.NegNodeColor.current?.value);
+                ref.applyNodeColor('neg', thisGraph?.NegNodeColor.current?.value ?? baseDownloadAllGraphSetting.NegNodeColor.default.value);
                 phaseRef.current = BuildPhase.APPLY_OPACITY;
                 ref.layoutRender();
                 return;
@@ -269,7 +309,7 @@ const SaveGraphs = forwardRef((props, ref) => {
 
             case BuildPhase.APPLY_OPACITY: {
                 console.log("APPLY_OPACITY", idx);
-                ref.applyOpacity(thisGraph.Opacity.current?.value);
+                ref.applyOpacity(thisGraph?.Opacity.current?.value ?? baseDownloadAllGraphSetting.Opacity.default.value);
                 phaseRef.current = BuildPhase.APPLY_NODE_SIZE;
                 ref.layoutRender();
                 return;
@@ -277,9 +317,11 @@ const SaveGraphs = forwardRef((props, ref) => {
 
             case BuildPhase.APPLY_NODE_SIZE: {
                 console.log("APPLY_NODE_SIZE", idx);
-                const forceRender = thisGraph.NodeSize.current?.value === thisGraph.NodeSize.default?.value;
+                const nodeSizeDefault = thisGraph?.NodeSize.default?.value ?? baseDownloadAllGraphSetting.NodeSize.default.value;
+                const nodeSizeVal = thisGraph?.NodeSize.current?.value ?? nodeSizeDefault;
+                const forceRender = nodeSizeVal === nodeSizeDefault;
                 console.log("forceRender", forceRender);
-                ref.applyNodeSize(thisGraph.NodeSize.current?.value);
+                ref.applyNodeSize(nodeSizeVal);
                 phaseRef.current = BuildPhase.APPLY_POSITIONS;
                 if (forceRender) {
                     console.log("force render");
@@ -290,7 +332,7 @@ const SaveGraphs = forwardRef((props, ref) => {
 
             case BuildPhase.APPLY_POSITIONS: {
                 console.log("APPLY_POSITIONS", idx);
-                ref.applyLayout(thisGraph.Layout.current?.value, false);
+                ref.applyLayout(thisGraph?.Layout.current?.value ?? baseDownloadAllGraphSetting.Layout.default.value, false);
                 phaseRef.current = BuildPhase.SAVE;
                 return;
             }
@@ -321,13 +363,18 @@ const SaveGraphs = forwardRef((props, ref) => {
                     time: performance.now()
                 });
 
-                blobsRef.current[idx] = ref.getGraphBlob(thisGraph.fileType.current?.value);
+                const fileType =
+                    thisGraph?.fileType?.current?.value ??
+                    thisGraph?.fileType?.default?.value ??
+                    "png";
+                blobsRef.current[idx] = ref.getGraphBlob(fileType);
 
                 if (idx + 1 === state.vectorsHeaders.length) {
                     finishAllGraphs();
                     phaseRef.current = BuildPhase.IDLE;
                     graphIdxRef.current = 0;
-                    allGraphData.current = {};
+                    pausedForTooManyRef.current = false;
+                    allGraphData.current = Object.create(null);
                     setCurrGraphBuildIdx(null);
                     setCurrGraphData(null);
                     actions.updateIsLoading({ isLoading: false });
@@ -335,7 +382,10 @@ const SaveGraphs = forwardRef((props, ref) => {
                 }
 
                 phaseRef.current = BuildPhase.IDLE;
-                delete allGraphData.current[graphIdxRef.current];
+                const completedVector = state.vectorsHeaders[idx];
+                if (completedVector !== undefined && isSafeKey(completedVector)) {
+                    delete allGraphData.current[completedVector];
+                }
                 graphIdxRef.current += 1;
 
                 kickOffBuild();
@@ -360,16 +410,19 @@ const SaveGraphs = forwardRef((props, ref) => {
 
     const handleError = (err: string) => {
         console.log("error in makePostRequest", err);
+        pausedForTooManyRef.current = false;
         actions.updateIsLoading({ isLoading: false });
         actions.updateShowError({ showError: true });
     };
 
     const handleJsonGraphData = async (jsonString: string) => {
         const tempGraphData: ICustomAllGraphData = JSON.parse(jsonString);
-        const setManyArray = Object.entries(tempGraphData).map(([key, value]) => [key + "_graph", {
-            graphData: value as ICustomGraphData,
-            thresholds: {...state.thresholds[key]} as threshMap,
-        }]) as [IDBValidKey, {graphData: ICustomGraphData, thresholds: threshMap}][];
+        const setManyArray = Object.entries(tempGraphData)
+            .filter(([key]) => isSafeKey(key))
+            .map(([key, value]) => [key + "_graph", {
+                graphData: value as ICustomGraphData,
+                thresholds: { ...(safeGet(state.thresholds, key) ?? { pos: 0, neg: 0 }) } as threshMap,
+            }]) as [IDBValidKey, {graphData: ICustomGraphData, thresholds: threshMap}][];
         await setMany(setManyArray);
         setCurrGraphData((await get(state.vectorsHeaders[0] + "_graph") as {graphData: ICustomGraphData, thresholds: threshMap}).graphData);
         blobsRef.current = new Array(state.vectorsHeaders.length).fill(null);
@@ -388,30 +441,38 @@ const SaveGraphs = forwardRef((props, ref) => {
 
     const handleIndividualChange = (option: any, key: keyof GraphSettings, header: keyof GraphsStatus) => {
         console.log("inside handleIndividualChange");
-        const newGraphStatus = {...graphsStatus}
+        const headerStr = String(header);
+        if (!isSafeKey(headerStr) || !isSafeKey(key)) return;
+        const existing = safeGet(graphsStatus, headerStr);
+        if (!existing) return;
+        const newGraphStatus: GraphsStatus = Object.assign(Object.create(null), graphsStatus);
         console.log("selected: ", option);
-        newGraphStatus[header][key].current = option;
+        const updatedSettings = copySettings(existing, false);
+        updatedSettings[key].current = option;
+        safeSet(newGraphStatus, headerStr, updatedSettings);
         setGraphsStatus(newGraphStatus);
     }
 
     const handleApplyAllSubmit = (key: keyof GraphSettings) => {
-        const newGraphStatus: GraphsStatus = {};
+        const newGraphStatus: GraphsStatus = Object.create(null);
 
         Object.entries(graphsStatus).forEach(([header, item]) => {
-            newGraphStatus[header] = copySettings(graphsStatus[header], false);
-            console.log(graphsStatus[header])
+            if (!isSafeKey(header)) return;
+            const nextSettings = copySettings(item, false);
+            console.log(item)
             console.log(applyAllStatus[key])
 
-            if (usePresetWhenPossible && graphsStatus[header].Layout.saved){
-                newGraphStatus[header].Layout.current = graphsStatus[header].Layout.saved;
-                newGraphStatus[header].NodeSize.current = graphsStatus[header].NodeSize.saved;
-                newGraphStatus[header].Opacity.current = graphsStatus[header].Opacity.saved;
-                newGraphStatus[header].PosNodeColor.current = graphsStatus[header].PosNodeColor.saved;
-                newGraphStatus[header].NegNodeColor.current = graphsStatus[header].NegNodeColor.saved;
+            if (usePresetWhenPossible && item.Layout.saved){
+                nextSettings.Layout.current = item.Layout.saved;
+                nextSettings.NodeSize.current = item.NodeSize.saved;
+                nextSettings.Opacity.current = item.Opacity.saved;
+                nextSettings.PosNodeColor.current = item.PosNodeColor.saved;
+                nextSettings.NegNodeColor.current = item.NegNodeColor.saved;
             }
-            else{
-                newGraphStatus[header][key].current = applyAllStatus[key].current;
+            else if (applyAllStatus[key].current !== null) {
+                nextSettings[key].current = applyAllStatus[key].current;
             }
+            safeSet(newGraphStatus, header, nextSettings);
         })
 
         setGraphsStatus(newGraphStatus);
@@ -513,23 +574,35 @@ const SaveGraphs = forwardRef((props, ref) => {
     }
 
     useEffect(() => {
-        setThresholds({
-            pos: state.thresholds[state.vectorsHeaders[graphIdxRef.current ?? 0]].pos,
-            neg:  state.thresholds[state.vectorsHeaders[graphIdxRef.current ?? 0]].neg,
-        });
-        if (graphIdxRef.current){
+        const activeVector = state.vectorsHeaders?.[graphIdxRef.current ?? 0];
+        const activeThresh = activeVector
+            ? safeGet(state.thresholds, activeVector)
+            : undefined;
+        if (activeThresh) {
+            setThresholds({
+                pos: activeThresh.pos,
+                neg: activeThresh.neg,
+            });
+        }
+        if (pausedForTooManyRef.current) {
+            pausedForTooManyRef.current = false;
             kickOffBuild();
         }
     }, [state.thresholds]);
 
     const getPercentage = () => {
-        const fullBar = state.vectorsHeaders.length
-        return Math.round(((graphIdxRef.current) / fullBar) * 100)
+        const fullBar = state.vectorsHeaders.length;
+        return fullBar === 0 ? 0 : Math.round((graphIdxRef.current / fullBar) * 100);
     }
 
     const getLabel = () => {
-        return "Building graph " + state.vectorsHeaders[graphIdxRef.current]
+        return "Building graph " + (state.vectorsHeaders[graphIdxRef.current] ?? "");
     }
+
+    const currentVector = state.vectorsHeaders?.[graphIdxRef.current];
+    const currentTooManyCount = currentVector
+        ? (safeGet(state.tooManyModal, currentVector) ?? 0)
+        : 0;
 
     return state.isLoading ? (
         <div className="SaveGraphWrapper">
@@ -537,8 +610,8 @@ const SaveGraphs = forwardRef((props, ref) => {
                 percent={getPercentage()} 
                 label={getLabel()}
             />
-            {state.tooManyModal[state.vectorsHeaders[graphIdxRef.current]] > 0 && (<TooManyModal 
-                clickedVector={state.vectorsHeaders[graphIdxRef.current]}
+            {currentTooManyCount > 0 && (<TooManyModal 
+                clickedVector={currentVector}
                 thresholds={thresholds}
                 specifyVector={true}
             />)}

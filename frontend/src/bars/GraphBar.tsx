@@ -80,24 +80,22 @@ const GraphBar: FC<IGraphBarProps> = ({
         </div>
         <div className="graph-info">
           Nodes: {nodesNum}, Links: {linksNum}
-          {CollapseSection({
-            label: "Missing Nodes",
-            children: missingNodes.map((node) => (
+          <CollapseSection label="Missing Nodes">
+            {missingNodes.map((node) => (
               <div key={node.orgName}>
                 {node.vectors?.length
                   ? `${node.orgName} (${node.vectors.join(", ")})`
-                  : `${node.orgName}(${node.value.toFixed(3)})`}
+                  : `${node.orgName}(${Number.isFinite(node.value) ? node.value.toFixed(3) : "N/A"})`}
               </div>
-            )),
-          })}
-          {CollapseSection({
-            label: "Nodes Worth Reviewing",
-            children: alternativeNames.map(([orgName, stringName]) => (
+            ))}
+          </CollapseSection>
+          <CollapseSection label="Nodes Worth Reviewing">
+            {alternativeNames.map(([orgName, stringName]) => (
               <div key={orgName}>
                 {`${orgName}(${stringName})`}
               </div>
-            )),
-          })}
+            ))}
+          </CollapseSection>
         </div>
         <div className="threashold-row">
           {selectedVectors && selectedVectors.length > 1 && onChangeEditingVector && (

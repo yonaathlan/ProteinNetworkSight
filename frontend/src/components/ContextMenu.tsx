@@ -5,56 +5,59 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 
 const ContextMenu: FC<ContextMenuProps> = ({ position, depth, items }) => {
   const [activeSubMenu, setActiveSubMenu] = useState<string | null>(null);
-  const [subMenuXPos, setSubMenuXPos] = useState<number>(-1); // this state is used to fix a bug of position in submenu
+  const [adjustedY, setAdjustedY] = useState<number>(position.y);
+  const [subMenuPos, setSubMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const subMenuXPosRef = useRef<number>(-1);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    if (menuRef.current) {
+    subMenuXPosRef.current = -1;
+    if (depth === 0 && menuRef.current) {
       const menuRect = menuRef.current.getBoundingClientRect();
       const screenHeight = window.innerHeight;
-      
-      let dirValue = position.y + menuRect.height > screenHeight ? "up" : "down";
-
-      if (dirValue === "up"){
-        position.y = position.y - menuRect.height;
-      }
-
+      const nextY =
+        position.y + menuRect.height > screenHeight
+          ? position.y - menuRect.height
+          : position.y;
+      setAdjustedY(nextY);
+    } else {
+      setAdjustedY(position.y);
     }
-  }, [items.length, position.y]);
+  }, [depth, items.length, position.x, position.y]);
 
-  const handleOptionMouseEnter = (label: string) => {
-    setActiveSubMenu(label);
+  const handleOptionMouseEnter = (
+    item: ContextMenuProps['items'][number],
+    index: number
+  ) => {
+    if (item.submenu) {
+      const element = document.getElementById(
+        "menuItem" + String(depth) + "_" + String(index)
+      );
+      if (!element) {
+        setSubMenuPos({ x: position.x + 50, y: adjustedY + 50 });
+      } else {
+        const rect = element.getBoundingClientRect();
+        if (subMenuXPosRef.current === -1) {
+          subMenuXPosRef.current = rect.right;
+        }
+        setSubMenuPos(
+          getOverflowPosition(
+            { x: subMenuXPosRef.current, y: adjustedY + rect.height * index },
+            rect.height,
+            item.submenu.length
+          )
+        );
+      }
+    } else {
+      setSubMenuPos(null);
+    }
+    setActiveSubMenu(item.label);
   };
 
   const handleOptionMouseLeave = () => {
     setActiveSubMenu(null);
+    setSubMenuPos(null);
   };
-
-  const getPos = (index: Number) => {
-    var element = document.getElementById("menuItem" + String(depth) + "_" + String(index));
-    if (element === null){ // couldn't get element, positioning at default location
-      console.log("coudn't get pos");
-      return {x: position.x + 50, y: position.y + 50};
-    }
-
-    const rect = element.getBoundingClientRect();
-
-    if (subMenuXPos === -1){ // opening submenu for the first time
-      setSubMenuXPos(rect.right);
-      return getOverflowPosition(
-        { x: rect.right, y: position.y + rect.height * Number(index) },
-        rect.height,
-        items.at(index.valueOf())?.submenu?.length || 0
-      );
-    }
-    else{ // submenu already opened, using previous XPos to avoid taking submenu pos(render order issue)
-      return getOverflowPosition(
-        {x: subMenuXPos, y: position.y + rect.height * Number(index)}, 
-        rect.height,
-        items.at(index.valueOf())?.submenu?.length || 0
-      );
-    }
-  }
 
   const getOverflowPosition = (root: { x: number; y: number }, itemHeight: number, numItems: number) => {
     let newPos = {x: root.x, y: root.y};
@@ -67,21 +70,21 @@ const ContextMenu: FC<ContextMenuProps> = ({ position, depth, items }) => {
   }
 
   return (
-    <div ref={depth === 0? menuRef: undefined} style={{ top: position.y, left: position.x, zIndex: depth + 1 }} className="custom-context-menu">
+    <div ref={depth === 0 ? menuRef : undefined} style={{ top: adjustedY, left: position.x, zIndex: depth + 1 }} className="custom-context-menu">
       {items.map((item, index) => (
           <div
             id={"menuItem" + String(depth) + "_" + String(index)}
             key={index}
             className="option"
             onClick={item.onClick}
-            onMouseEnter={() => handleOptionMouseEnter(item.label)}
+            onMouseEnter={() => handleOptionMouseEnter(item, index)}
             onMouseLeave={handleOptionMouseLeave}
           > 
             <FontAwesomeIcon className="icon" icon={item.icon} fixedWidth={true}/>
             {item.label}
-            {item.submenu && (activeSubMenu === item.label || item.submenu.some((item) => {return item.label === activeSubMenu})) && (
+            {item.submenu && (activeSubMenu === item.label || item.submenu.some((subItem) => subItem.label === activeSubMenu)) && (
             <ContextMenu // submenu
-            position={getPos(index)}
+            position={subMenuPos ?? { x: position.x + 50, y: adjustedY + 50 }}
             depth={depth + 1}
             items={item.submenu}
             />
