@@ -148,7 +148,7 @@ def clean_data(original_names, internal_ids, string_names, values_map, thresh_po
         raise ValueError("values_map must be an object")
 
     ids_to_nodes = defaultdict(list)
-    seen_pairs: set[tuple[str, int]] = set()
+    seen_proteins: set[str] = set()
 
     parsed_pos = _parse_finite_float(thresh_pos, "thresh_pos")
     parsed_neg = _parse_finite_float(thresh_neg, "thresh_neg")
@@ -157,10 +157,9 @@ def clean_data(original_names, internal_ids, string_names, values_map, thresh_po
 
     for OriginalName, internal_id, string_name in zip(original_names, internal_ids, string_names):
         parsed_id = _parse_protein_id(internal_id)
-        pair = (OriginalName, parsed_id)
-        if pair in seen_pairs:
+        if OriginalName in seen_proteins:
             continue
-        seen_pairs.add(pair)
+        seen_proteins.add(OriginalName)
 
         raw_entry = values_map.get(OriginalName)
         if raw_entry is None:
@@ -310,7 +309,9 @@ def add_info_optimized(con: connection, ids_to_nodes: dict[str, list[Node]]):
         rows = cur.fetchall()
 
         for id, info in rows:
-            nodes = ids_to_nodes[id]
+            if info is None:
+                continue
+            nodes = ids_to_nodes.get(id, ())
             for node in nodes:
                 node.info = info
 
@@ -382,7 +383,7 @@ def get_pairs_score_optimized(con: connection, threshold) -> list[tuple]:
 
     score_threshold_val = _parse_score_thresh(threshold)
     try:
-        scaled_threshold = int(score_threshold_val * 1000)
+        scaled_threshold = int(round(score_threshold_val * 1000))
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("score_thresh is out of range") from exc
 
@@ -397,18 +398,31 @@ def go_back_to_original_optimized(id_to_nodes: dict[str, list[Node]], string_pai
 
     for sid_a, sid_b, score in string_pairs_scores:
         a_match_list = id_to_nodes.get(sid_a, [])
-        b_match_list = id_to_nodes.get(sid_b, [])
+        if sid_a == sid_b:
+            pairs = (
+                (a, b)
+                for i, a in enumerate(a_match_list)
+                for b in a_match_list[i + 1:]
+            )
+        else:
+            b_match_list = id_to_nodes.get(sid_b, [])
+            pairs = (
+                (a, b)
+                for a in a_match_list
+                for b in b_match_list
+            )
 
-        for a in a_match_list:
-            for b in b_match_list:
-                scoreObj = Link(a.id, b.id, score)
-                original_pairs_scores.append(scoreObj)
-                
-                a.links.append(b.id)
-                a.linksWeights += score
+        for a, b in pairs:
+            if a is b or a.id == b.id:
+                continue
+            scoreObj = Link(a.id, b.id, score)
+            original_pairs_scores.append(scoreObj)
 
-                b.links.append(a.id)
-                b.linksWeights += score
+            a.links.append(b.id)
+            a.linksWeights += score
+
+            b.links.append(a.id)
+            b.linksWeights += score
 
     return original_pairs_scores
 

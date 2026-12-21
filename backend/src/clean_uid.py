@@ -34,14 +34,8 @@ def clean_id(id, delete_after=delete_after, remove=remove, complex_sub="COMPLEX"
 
 
 def complex_rom_num(comp, complex_sub, delim):
-    """Finds the roman numeral of a complex protein.
-    Args:
-        comp ([type]): [description]
-    Returns:
-        [type]: [description]
-    """
+    """Finds the roman numeral of a complex protein."""
     rom_start_idx = comp.find(complex_sub) + len(complex_sub) + len(delim)
-
     rom_end_idx = comp.find(delim, rom_start_idx)
-
-    return complex_sub + " " + comp[rom_start_idx: rom_end_idx]
+    rom_num = comp[rom_start_idx:] if rom_end_idx == -1 else comp[rom_start_idx:rom_end_idx]
+    return f"{complex_sub} {rom_num}" if rom_num else complex_sub

@@ -5,7 +5,9 @@ from src.graph_data import (
     clean_superposed_data,
     build_Network,
     _parse_finite_float,
+    _parse_protein_id,
     _parse_score_thresh,
+    _validate_protein_lists,
     validate_superpose_vectors,
 )
 from src.organism_list import get_organism_list
@@ -40,6 +42,8 @@ app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
 
 MAX_PROTEINS_PER_REQUEST = 100000
 MAX_SELECTED_VECTORS = 100
+MAX_PROTEIN_NAME_LEN = 256
+MAX_SAVE_GRAPHS_WORK = 500_000
 
 @app.route('/api/', methods=["GET"])
 @cross_origin(origin='*',headers=['Content-Type','Authorization'])
@@ -57,15 +61,63 @@ def cal_organism_list():
     )
 
 
+def _parse_json_object():
+    request_data = request.get_json(silent=True)
+    if not isinstance(request_data, dict):
+        return None
+    return request_data
+
+
+def _validate_organism(organism) -> int:
+    if organism is None or isinstance(organism, bool) or not isinstance(organism, (int, str)):
+        raise ValueError("organism must be a positive 32-bit integer")
+    if isinstance(organism, str):
+        if "\x00" in organism:
+            raise ValueError("organism must not contain NUL bytes")
+        if len(organism) > 64:
+            raise ValueError("organism must be a positive 32-bit integer")
+        stripped = organism.strip()
+        if not stripped or not stripped.isascii() or not stripped.isdigit():
+            raise ValueError("organism must be a positive 32-bit integer")
+        organism = int(stripped)
+    if organism < 1 or organism > 2_147_483_647:
+        raise ValueError("organism must be between 1 and 2147483647")
+    return organism
+
+
+def _validate_protein_name(name, field_name: str = "name", allow_blank: bool = False) -> str:
+    if not isinstance(name, str):
+        raise ValueError(f"{field_name} must be a string")
+    if len(name) > MAX_PROTEIN_NAME_LEN:
+        raise ValueError(f"{field_name} exceeds maximum allowed length of {MAX_PROTEIN_NAME_LEN}")
+    if "\x00" in name:
+        raise ValueError(f"{field_name} must not contain NUL bytes")
+    if not allow_blank and not name.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return name
+
+
 @app.route("/api/names", methods=["POST"])
 @cross_origin(origin='*',headers=['Content-Type','Authorization'])
 def cal_matching_list():
-    request_data = request.get_json()
+    request_data = _parse_json_object()
+    if request_data is None:
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
-    org_names = request_data["org_names"]
-    organism = request_data["organism"]
+    try:
+        org_names = request_data["org_names"]
+        organism = _validate_organism(request_data["organism"])
+        if not isinstance(org_names, list):
+            raise ValueError("org_names must be a list of strings")
+        if len(org_names) > MAX_PROTEINS_PER_REQUEST:
+            raise ValueError(f"org_names exceeds maximum allowed length of {MAX_PROTEINS_PER_REQUEST}")
+        for name in org_names:
+            _validate_protein_name(name, field_name="org_names element", allow_blank=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
 
-    matching_list = cal_string_suggestions(org_names, organism)
+    unique_org_names = list(dict.fromkeys(org_names))
+    matching_list = cal_string_suggestions(unique_org_names, organism)
 
     return json.dumps(matching_list)
 
@@ -73,10 +125,15 @@ def cal_matching_list():
 @app.route("/api/validate", methods=["POST"])
 @cross_origin(origin='*',headers=['Content-Type','Authorization'])
 def validate_name():
-    request_data = request.get_json()
+    request_data = _parse_json_object()
+    if request_data is None:
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
-    name = request_data["name"]
-    organism = request_data["organism"]
+    try:
+        name = _validate_protein_name(request_data["name"], field_name="name", allow_blank=False)
+        organism = _validate_organism(request_data["organism"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
 
     matching_id = cal_string_id(name, organism)
 
@@ -204,23 +261,66 @@ def superpose_graph_data():
 @app.route("/api/saveGraphs", methods=["POST"])
 @cross_origin(origin='*',headers=['Content-Type','Authorization'])
 def calc_all_graph_data():
-    allGraphs = {}
-    request_data = request.get_json()
-    headers_data = request_data["headers_data"]
+    request_data = _parse_json_object()
+    if request_data is None:
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
-    proteins = request_data["proteins"]
-    string_names = request_data["string_names"]
-    ids = request_data["ids"]
-    score_thresh = request_data["score_thresh"]
+    try:
+        headers_data = request_data["headers_data"]
+        proteins = request_data["proteins"]
+        string_names = request_data["string_names"]
+        ids = request_data["ids"]
+        score_thresh = _parse_score_thresh(request_data["score_thresh"])
 
-    with pgdb.get_connection() as con:
+        if not isinstance(headers_data, dict):
+            raise ValueError("headers_data must be a JSON object")
+        if len(headers_data) > MAX_SELECTED_VECTORS:
+            raise ValueError(f"headers_data exceeds maximum allowed vectors of {MAX_SELECTED_VECTORS}")
+        if (
+            not isinstance(proteins, list)
+            or not isinstance(ids, list)
+            or not isinstance(string_names, list)
+            or not (len(proteins) == len(ids) == len(string_names))
+        ):
+            raise ValueError("proteins, ids, and string_names must be lists of identical length")
+        if len(proteins) > MAX_PROTEINS_PER_REQUEST:
+            raise ValueError(f"proteins exceeds maximum allowed length of {MAX_PROTEINS_PER_REQUEST}")
+        if len(headers_data) * len(proteins) > MAX_SAVE_GRAPHS_WORK:
+            raise ValueError(f"headers_data * proteins exceeds maximum work budget of {MAX_SAVE_GRAPHS_WORK}")
+        _validate_protein_lists(proteins, ids, string_names)
 
+        if not headers_data:
+            for internal_id in ids:
+                _parse_protein_id(internal_id)
+
+        cleaned_headers = []
         for key, data in headers_data.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError("headers_data keys must be non-empty strings")
+            if not isinstance(data, dict):
+                raise ValueError(f"headers_data['{key}'] must be a JSON object")
             values_map = data["values_map"]
             thresh_pos = data["thresh_pos"]
             thresh_neg = data["thresh_neg"]
+            clean_ids, id_to_nodes = clean_data(
+                proteins, ids, string_names, values_map, thresh_pos, thresh_neg
+            )
+            cleaned_headers.append((key, clean_ids, id_to_nodes))
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
 
-            clean_ids, id_to_nodes = clean_data(proteins, ids, string_names, values_map, thresh_pos, thresh_neg)
+    allGraphs = {}
+    if not any(clean_ids for _, clean_ids, _ in cleaned_headers):
+        for key, _, _ in cleaned_headers:
+            allGraphs[key] = {"nodes": [], "links": [], "drugs": {}}
+        return json.dumps(allGraphs)
+
+    with pgdb.get_connection() as con:
+        for key, clean_ids, id_to_nodes in cleaned_headers:
+            if not clean_ids:
+                allGraphs[key] = {"nodes": [], "links": [], "drugs": {}}
+                continue
+
             with con.cursor() as cur:
                 cur.execute("CREATE TEMP TABLE temp_protein_ids(idx serial, id integer) ON COMMIT DROP")
 
@@ -236,9 +336,9 @@ def calc_all_graph_data():
             allGraphs[key] = {
                 "nodes": [ob.__dict__ for ob in nodes_list],
                 "links": [ob.__dict__ for ob in links_list],
-                "drugs": [ob.__dict__ for ob in drug_info]
+                "drugs": drug_info,
             }
-    
+
     return json.dumps(allGraphs)
 
 

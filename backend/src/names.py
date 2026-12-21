@@ -16,8 +16,8 @@ class ProteinNames:
         toPrint += "suggested_names:" + str(self.suggested_names) + "\n"
         return toPrint
     
-    def __repr__(self):
-        str(self)
+    def __repr__(self) -> str:
+        return str(self)
 
 
 def init_suggestions_list(org_names) -> list:
@@ -92,20 +92,24 @@ def init_statistics(sug_list):
     no_match = []
     for sug_obj in sug_list:
         org_name = sug_obj.original_name
-        sug_names_list = sug_obj.suggested_names.keys()
+        valid_suggestions = {
+            name: protein_id
+            for name, protein_id in sug_obj.suggested_names.items()
+            if name != NAME_NOT_FOUND
+        }
 
-        if org_name in sug_names_list:
-            perfect_match[org_name] = sug_obj.suggested_names[org_name]
-
-        elif NAME_NOT_FOUND in sug_names_list:
+        if org_name in valid_suggestions:
+            perfect_match[org_name] = valid_suggestions[org_name]
+        elif not valid_suggestions:
             no_match.append(org_name)
-
         else:
-            alternative_match[org_name] = sug_obj.suggested_names
+            alternative_match[org_name] = valid_suggestions
 
-    return {"perfect_match":perfect_match,
-            "alternative_match":alternative_match,
-            "no_match":no_match}
+    return {
+        "perfect_match": perfect_match,
+        "alternative_match": alternative_match,
+        "no_match": no_match,
+    }
 
             
 def cal_string_suggestions(org_names, organism) -> list:
