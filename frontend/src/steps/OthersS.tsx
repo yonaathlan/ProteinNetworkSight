@@ -8,6 +8,7 @@ import "../styles/Others.css";
 import ErrorInputText from "../components/ErrorInputText";
 import { getMany } from "idb-keyval";
 import { INamesStringMap } from "../@types/global";
+import { safeGet } from "../common/safeObject";
 
 import { NO_STRING_ID, NO_STRING_NAME } from "../Constants";
 
@@ -22,23 +23,53 @@ const OthersS: FC<IStepProps> = ({ step, goNextStep }) => {
   const { handleSubmit } = useForm<namesFormValues>({});
 
   useEffect(() => {
-    getMany(["suggestionsObj", "namesStringMap"]).then(([suggestionsObj, namesStringMap]) => {
-      console.log("no match: ", (suggestionsObj as ISuggestionsJson).no_match);
-      if (!suggestionsObj || !namesStringMap) {
+    getMany(["suggestionsObj", "namesStringMap"])
+      .then(([suggestionsObj, namesStringMap]) => {
+        if (
+          !suggestionsObj ||
+          !namesStringMap ||
+          !Array.isArray((suggestionsObj as ISuggestionsJson).no_match)
+        ) {
+          actions.updateShowError({ showError: true });
+          return;
+        }
+        console.log("no match: ", (suggestionsObj as ISuggestionsJson).no_match);
+
+        const other_unset = new Set(
+          Object.entries(namesStringMap as INamesStringMap)
+            .filter(([, entry]) => entry?.stringId === NO_STRING_ID)
+            .map(([orgName]) => orgName)
+        );
+        const other_set = new Set(
+          (suggestionsObj as ISuggestionsJson).no_match.filter(
+            (orgName) => !other_unset.has(orgName)
+          )
+        );
+        console.log("other_set: ", other_set);
+
+        const othersList = Array.from(other_set)
+          .map((orgName) => ({
+            orgName: orgName,
+            stringName:
+              safeGet(namesStringMap as INamesStringMap, orgName)?.stringName ??
+              NO_STRING_NAME,
+          }))
+          .concat(
+            Array.from(other_unset).map((orgName) => ({
+              orgName: orgName,
+              stringName: NO_STRING_NAME,
+            }))
+          );
+        othersList.sort(({ orgName: orgName1 }, { orgName: orgName2 }) =>
+          orgName1.localeCompare(orgName2)
+        );
+        console.log("othersList: ", othersList);
+        setOthersNames(othersList);
+      })
+      .catch((err) => {
+        console.error(err);
         actions.updateShowError({ showError: true });
-        return;
-      };
-
-      const other_unset = new Set(Object.entries(namesStringMap as INamesStringMap).filter(([orgName, {stringName, stringId}]) => stringId === NO_STRING_ID).map(([orgName]) => orgName));
-      const other_set = new Set((suggestionsObj as ISuggestionsJson).no_match.filter((orgName) => (!other_unset.has(orgName))));
-      console.log("other_set: ", other_set);
-
-
-      const othersList = Array.from(other_set).map((orgName) => ({ orgName: orgName, stringName: namesStringMap[orgName].stringName })).concat(Array.from(other_unset).map((orgName) => ({orgName: orgName, stringName: NO_STRING_NAME})));
-      othersList.sort(({orgName: orgName1, stringName: stringName1}, {orgName: orgName2, stringName: stringName2}) => orgName1.localeCompare(orgName2));
-      console.log("othersList: ", othersList);
-      setOthersNames(othersList);
-    });
+      });
   }, []);
 
   const onSubmit = () => {

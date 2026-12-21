@@ -9,6 +9,7 @@ import {
   updateSuggestionsObj,
   updateNamesMap,
   updateIsLoading,
+  updateShowError,
 } from "../common/UpdateActions";
 import { set, get, getMany } from "idb-keyval";
 import "../styles/StringSuggestions.css";
@@ -29,6 +30,7 @@ const SuggestionsS: FC<IStepProps> = ({ step, goNextStep }) => {
     updateSuggestionsObj,
     updateNamesMap,
     updateIsLoading,
+    updateShowError,
   });
 
   // Define state variables and initialize them with empty values
@@ -43,36 +45,60 @@ const SuggestionsS: FC<IStepProps> = ({ step, goNextStep }) => {
     setupSuggestions();
   }, []);
 
+  const handleSuggestionsError = (err: string) => {
+    console.error("Error fetching suggestions:", err);
+    actions.updateIsLoading({ isLoading: false });
+    actions.updateShowError({ showError: true });
+  };
+
   const setupSuggestions = async () => {
-    let proteinsNames = await get("proteinsNames")
-    setProteinsNames(proteinsNames);
-    if (!state.isSetSuggestions) {
-      const body = JSON.stringify({
-        org_names: proteinsNames,
-        organism: state.organism.value,
-      });
+    try {
+      const proteinsNames = ((await get("proteinsNames")) ?? []) as string[];
+      setProteinsNames(proteinsNames);
+      if (!state.isSetSuggestions) {
+        const body = JSON.stringify({
+          org_names: proteinsNames,
+          organism: state.organism.value,
+        });
 
-      console.log("names body: ", body);
+        console.log("names body: ", body);
 
-      makePostRequest(body, "names", handleSuggestionsJson);
-    } else {
-      console.log("loading suggestion from memory");
-      const [suggestionsObjMem, namesStringMapMem] = await getMany(["suggestionsObj", "namesStringMap"]);
-      console.log("suggestionsObj: ", suggestionsObjMem);
-      console.log("namesStringMap: ", namesStringMapMem);
-      setSuggestionsObj(suggestionsObjMem);
-      setNamesStringMap(namesStringMapMem);
-      actions.updateIsLoading({ isLoading: false });
+        makePostRequest(
+          body,
+          "names",
+          handleSuggestionsJson,
+          handleSuggestionsError
+        );
+      } else {
+        console.log("loading suggestion from memory");
+        const [suggestionsObjMem, namesStringMapMem] = await getMany([
+          "suggestionsObj",
+          "namesStringMap",
+        ]);
+        console.log("suggestionsObj: ", suggestionsObjMem);
+        console.log("namesStringMap: ", namesStringMapMem);
+        setSuggestionsObj(suggestionsObjMem);
+        setNamesStringMap(namesStringMapMem);
+        actions.updateIsLoading({ isLoading: false });
+      }
+    } catch (err) {
+      handleSuggestionsError(err instanceof Error ? err.message : String(err));
     }
-  }
+  };
 
   const handleSuggestionsJson = (jsonString: string) => {
-    const suggestionsJson: ISuggestionsJson = JSON.parse(jsonString);
-    console.log("suggestionsJson: ", suggestionsJson);
-    set("suggestionsObj", suggestionsJson);
-    setSuggestionsObj(suggestionsJson);
-    actions.updateSuggestionsObj({ suggestionsObj: suggestionsJson });
-    actions.updateIsLoading({ isLoading: false });
+    try {
+      const suggestionsJson: ISuggestionsJson = JSON.parse(jsonString);
+      console.log("suggestionsJson: ", suggestionsJson);
+      set("suggestionsObj", suggestionsJson).catch((err) => {
+        console.error("Failed to store suggestionsObj:", err);
+      });
+      setSuggestionsObj(suggestionsJson);
+      actions.updateSuggestionsObj({ suggestionsObj: suggestionsJson });
+      actions.updateIsLoading({ isLoading: false });
+    } catch (err) {
+      handleSuggestionsError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   useEffect(() => {

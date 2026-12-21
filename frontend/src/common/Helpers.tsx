@@ -113,7 +113,18 @@ export async function getGraphOfVector(
   const [values_arr, ids_arr] = (await getMany([
     header + "_data",
     "proteinsNames",
-  ])) as [Float64Array | number[], string[]];
+  ])) as [Float64Array | number[] | undefined, string[] | undefined];
+
+  if (
+    !values_arr ||
+    typeof values_arr.length !== "number" ||
+    !Array.isArray(ids_arr) ||
+    !namesStringMap ||
+    typeof namesStringMap !== "object"
+  ) {
+    handleError?.("Missing required vector or protein data in IndexedDB.");
+    return { graphData: null, missingNodes: [], alternatives: [] };
+  }
 
   const idsList: number[] = [];
   const stringNames: string[] = [];
@@ -128,6 +139,9 @@ export async function getGraphOfVector(
 
   for (let k = 0; k < passingIndices.length; k++) {
     const idx = passingIndices[k];
+    if (idx < 0 || idx >= ids_arr.length || idx >= values_arr.length) {
+      continue;
+    }
     const orgName = ids_arr[idx];
     const value = values_arr[idx];
     if (!Number.isFinite(value) || !isSafeKey(orgName) || seen.has(orgName)) {
@@ -161,15 +175,20 @@ export async function getGraphOfVector(
     return idsList.length;
   }
 
-  set(header + "_graph", {
-    graphData: null,
-    thresholds: { ...thresholds } as threshMap,
-    scoreThreshold,
-    normalization,
-    normalizationParams: selectedNormSig,
-    missingNodes: missing,
-    alternatives,
-  });
+  try {
+    await set(header + "_graph", {
+      graphData: null,
+      thresholds: { ...thresholds } as threshMap,
+      scoreThreshold,
+      normalization,
+      normalizationParams: selectedNormSig,
+      missingNodes: missing,
+      alternatives,
+    });
+  } catch (err) {
+    handleError?.(err instanceof Error ? err.message : String(err));
+    return { graphData: null, missingNodes: missing, alternatives };
+  }
 
   const body = {
     values_map: clean_values_map,
@@ -283,9 +302,23 @@ export async function getSuperposedGraph(
   ]);
 
   const vecCount = uniqueVectors.length;
-  const proteinsNames = fetched[vecCount] as string[];
-  const namesStringMap = fetched[vecCount + 1] as INamesStringMap;
+  const proteinsNames = fetched[vecCount] as string[] | undefined;
+  const namesStringMap = fetched[vecCount + 1] as INamesStringMap | undefined;
   const suggestionsObj = fetched[vecCount + 2];
+
+  const hasAnyVectorData = uniqueVectors.some((_, vi) => {
+    const arr = fetched[vi] as Float64Array | number[] | undefined;
+    return Boolean(arr && typeof arr.length === "number");
+  });
+  if (
+    !hasAnyVectorData ||
+    !Array.isArray(proteinsNames) ||
+    !namesStringMap ||
+    typeof namesStringMap !== "object"
+  ) {
+    handleError?.("Missing required superposition data in IndexedDB.");
+    return { graphData: null, missingNodes: [], alternatives: [] };
+  }
 
   const passingByProtein = new Map<
     string,
@@ -296,11 +329,14 @@ export async function getSuperposedGraph(
     const v = uniqueVectors[vi];
     const dataArr = fetched[vi] as Float64Array | number[] | undefined;
     const thresh = safeGet(thresholdsMap, v);
-    if (!dataArr || !thresh) continue;
+    if (!dataArr || typeof dataArr.length !== "number" || !thresh) continue;
 
     const passingIndices = filterIndicesByThreshold(dataArr, thresh);
     for (let k = 0; k < passingIndices.length; k++) {
       const idx = passingIndices[k];
+      if (idx < 0 || idx >= proteinsNames.length || idx >= dataArr.length) {
+        continue;
+      }
       const orgName = proteinsNames[idx];
       const val = dataArr[idx];
       if (!Number.isFinite(val) || !isSafeKey(orgName) || !hasOwn(namesStringMap, orgName)) continue;
@@ -398,15 +434,20 @@ export async function getSuperposedGraph(
     return idsList.length;
   }
 
-  set(cacheKey + "_graph", {
-    graphData: null,
-    thresholds: cachedThresholds,
-    scoreThreshold,
-    normalization: cachedNorms,
-    normalizationParams: selectedNormSigs,
-    missingNodes: missing,
-    alternatives,
-  });
+  try {
+    await set(cacheKey + "_graph", {
+      graphData: null,
+      thresholds: cachedThresholds,
+      scoreThreshold,
+      normalization: cachedNorms,
+      normalizationParams: selectedNormSigs,
+      missingNodes: missing,
+      alternatives,
+    });
+  } catch (err) {
+    handleError?.(err instanceof Error ? err.message : String(err));
+    return { graphData: null, missingNodes: missing, alternatives };
+  }
 
   const body = {
     selected_vectors: uniqueVectors,

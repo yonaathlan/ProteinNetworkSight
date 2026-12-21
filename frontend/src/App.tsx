@@ -6,16 +6,19 @@ import TopbarComponent from "./bars/Topbar";
 import FooterComponent from "./bars/Footer";
 import ActionPage from "./pages/Action";
 import Tutorial from "./pages/Tutorial";
+import ErrorBoundary from "./components/ErrorBoundary";
 
 const App: FC = () => {
   return (
     <BrowserRouter>
       <TopbarComponent />
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/create-network" element={<ActionPage />} />
-        <Route path="/tutorial" element={<Tutorial />} />
-      </Routes>
+      <ErrorBoundary>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/create-network" element={<ActionPage />} />
+          <Route path="/tutorial" element={<Tutorial />} />
+        </Routes>
+      </ErrorBoundary>
       <FooterComponent />
     </BrowserRouter>
   );

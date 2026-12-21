@@ -16,10 +16,27 @@ export const makeGetRequest = (
     mode: "cors",
     method: "GET",
   })
-    .then((response) => response.json())
+    .then(async (response) => {
+      if (!response.ok) {
+        let errMsg = `Request failed with status ${response.status}`;
+        try {
+          const errBody = await response.json();
+          if (errBody && typeof errBody.error === "string") {
+            errMsg = errBody.error;
+          }
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(errMsg);
+      }
+      return response.json();
+    })
     .then((json) => {
       const jsonString = JSON.stringify(json);
       handleJsonString(jsonString);
     })
-    .catch(error => handleError && handleError(error));
+    .catch((error) =>
+      handleError &&
+      handleError(error instanceof Error ? error.message : String(error))
+    );
 };

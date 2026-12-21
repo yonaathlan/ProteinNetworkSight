@@ -198,15 +198,24 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     setError(false);
     actions.updateIsLoading({ isLoading: true });
 
-    const handleJsonGraphData = (jsonString: string) => {
-      const tempGraphData: ICustomGraphData = JSON.parse(jsonString);
-      update(targetKey + "_graph", (oldValue) => ({
-        ...oldValue,
-        graphData: tempGraphData,
-      }));
-      if (latestRequestKeyRef.current !== targetKey) return;
-      setGraphData(tempGraphData);
-      actions.updateIsLoading({ isLoading: false });
+    const handleJsonGraphData = async (jsonString: string) => {
+      try {
+        const tempGraphData: ICustomGraphData = JSON.parse(jsonString);
+        try {
+          await update(targetKey + "_graph", (oldValue) => ({
+            ...(oldValue && typeof oldValue === "object" ? oldValue : {}),
+            graphData: tempGraphData,
+          }));
+        } catch (idbErr) {
+          console.error("Failed to update cached graph in IndexedDB:", idbErr);
+        }
+        if (latestRequestKeyRef.current !== targetKey) return;
+        setGraphData(tempGraphData);
+        actions.updateIsLoading({ isLoading: false });
+      } catch (err) {
+        if (latestRequestKeyRef.current !== targetKey) return;
+        handleError(err instanceof Error ? err.message : String(err));
+      }
     };
 
     const ignoreMissing = (safeGet(state.tooManyModal, targetKey) ?? 0) < 0;
@@ -259,6 +268,11 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
         setGraphData(res.graphData);
         actions.updateIsLoading({ isLoading: false });
       }
+    }).catch((err) => {
+      console.error("Failed to load graph data:", err);
+      if (latestRequestKeyRef.current !== targetKey) return;
+      setError(true);
+      actions.updateIsLoading({ isLoading: false });
     });
   };
 

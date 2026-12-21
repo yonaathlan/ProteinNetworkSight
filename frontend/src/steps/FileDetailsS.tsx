@@ -337,6 +337,10 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
         }
       }
 
+      const suggestionsInvalidated =
+        chosenIdHeader !== state.idHeader ||
+        String(selectedOption.value) !== String(state.organism?.value);
+
       actions.updateFileDetails({
         idHeader: chosenIdHeader,
         scoreThreshold: scoreThresh,
@@ -346,6 +350,8 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
         normalization: selectedNormsMap,
         normalizationParams: normParamsMap,
         zeroVarianceVectors,
+        isSetSuggestions: suggestionsInvalidated ? false : state.isSetSuggestions,
+        isSetNamesMap: suggestionsInvalidated ? false : state.isSetNamesMap,
       });
 
       const nextTooMany: { [key: string]: number } = Object.create(null);

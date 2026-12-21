@@ -1,4 +1,4 @@
-import { FC } from "react";
+import { FC, useMemo } from "react";
 import { ISwitchableProps } from "../@types/props";
 import Switch, { Item } from "react-switchable-next";
 import "react-switchable-next/dist/index.esm.css";
@@ -7,61 +7,59 @@ import "../styles/Switchable.css";
 
 import { NO_STRING_ID, NO_STRING_NAME } from "../Constants";
 
+interface SwitchOptionEntry {
+  optionKey: string;
+  strName: string;
+  strId: number;
+}
+
 const Switchable: FC<ISwitchableProps> = ({setNamesStringMap, orgName, suggestions, selected}) => {
-  const valDelim = ":";
+  const { optionEntries, optionLookup } = useMemo(() => {
+    const entries: SwitchOptionEntry[] = Object.entries(suggestions).map(
+      ([strName, stringId], idx) => ({
+        optionKey: `opt_${idx}`,
+        strName,
+        strId: stringId,
+      })
+    );
+    entries.push({
+      optionKey: "other",
+      strName: NO_STRING_NAME,
+      strId: NO_STRING_ID,
+    });
 
-  const createValue = (strName: string, strId: number) => {
-    return orgName + valDelim + strName + valDelim + String(strId);
-  };
-
-  const splitValue = (value: string) => {
-    const splited = value.split(valDelim);
-    return {
-      orgName: splited[0],
-      strName: splited[1],
-      strID: Number(splited[2]),
-    };
-  };
+    const lookup = new Map<string, { strName: string; strId: number }>();
+    for (const entry of entries) {
+      lookup.set(entry.optionKey, {
+        strName: entry.strName,
+        strId: entry.strId,
+      });
+    }
+    return { optionEntries: entries, optionLookup: lookup };
+  }, [suggestions]);
 
   const onItemChanged = (value: string) => {
-    const { orgName, strName, strID } = splitValue(value);
-    setNamesStringMap((prev: INamesStringMap): INamesStringMap => {
-      return {
-        ...prev,
-        [orgName]: {
-          stringName: strName,
-          stringId: strID,
-        },
-      };
-    });
+    const entry = optionLookup.get(value);
+    if (!entry) return;
+    setNamesStringMap((prev: INamesStringMap): INamesStringMap => ({
+      ...prev,
+      [orgName]: {
+        stringName: entry.strName,
+        stringId: entry.strId,
+      },
+    }));
   };
 
   const createItems = () => {
-    const items = Object.entries(suggestions).map(([strName, stringId]) => {
-      const value = createValue(strName, stringId);
-      return (
-        <Item
-          key={strName}
-          default={selected === strName}
-          value={value}
-        >
-          {strName}
-        </Item>
-      );
-    });
-
-    const otherKey = NO_STRING_NAME;
-    const otherValue = createValue(NO_STRING_NAME, NO_STRING_ID);
-    items.push(
+    return optionEntries.map(({ optionKey, strName }) => (
       <Item
-        key={otherKey}
-        default={selected === NO_STRING_NAME}
-        value={otherValue}
+        key={optionKey}
+        default={selected === strName}
+        value={optionKey}
       >
-        {otherKey}
+        {strName}
       </Item>
-    );
-    return items;
+    ));
   };
 
   return (

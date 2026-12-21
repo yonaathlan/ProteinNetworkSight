@@ -85,12 +85,22 @@ export function updateFileDetails(
     normalization?: { [x: string]: NormalizationMethod };
     normalizationParams?: { [x: string]: NormalizationParams };
     zeroVarianceVectors?: string[];
+    isSetSuggestions?: boolean;
+    isSetNamesMap?: boolean;
   }
 ): GlobalState {
+  const idHeaderChanged =
+    payload.idHeader !== undefined && payload.idHeader !== state.idHeader;
+  const organismChanged =
+    String(payload.organism?.value) !== String(state.organism?.value);
+  const shouldInvalidate = idHeaderChanged || organismChanged;
   console.log(payload);
   return {
     ...state,
     ...payload,
+    ...(shouldInvalidate
+      ? { isSetSuggestions: false, isSetNamesMap: false }
+      : {}),
   };
 }
 

@@ -102,24 +102,27 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
     reader.onerror = () => setHasError("Error reading file.");
 
     reader.onload = async (e) => {
-      if (!e.target?.result) {
-        setHasError("Failed to load file.");
-        return;
-      }
+      try {
+        if (!e.target?.result) {
+          setHasError("Failed to load file.");
+          return;
+        }
 
-      let pass: boolean = false;
-      if (fileType === "xlsx") {
-        pass = await processXLSXFile(e.target.result as ArrayBuffer);
-      } 
-      else if (fileType === "csv") {
-        pass = await processCSVFile(e.target.result as string);
+        let pass: boolean = false;
+        if (fileType === "xlsx") {
+          pass = await processXLSXFile(e.target.result as ArrayBuffer);
+        } else if (fileType === "csv") {
+          pass = await processCSVFile(e.target.result as string);
+        } else if (fileType === "tsv") {
+          pass = await processTSVFile(e.target.result as string);
+        }
+        console.log("pass", pass);
+        if (!pass) return;
+        goNextStep();
+      } catch (err) {
+        console.error("File upload processing failed:", err);
+        setHasError("Failed to parse or store the uploaded file.");
       }
-      else if (fileType === "tsv"){
-        pass = await processTSVFile(e.target.result as string);
-      }
-      console.log("pass", pass);
-      if (!pass) return;
-      goNextStep();
     };
 
     if (fileType === "xlsx") {
@@ -205,11 +208,15 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
           return false;
         }
       }
+      if (validRows.length === 0) {
+        setHasError("File is empty or invalid.");
+        return false;
+      }
       await processSavedFile(validRows, headers);
+      return true;
     } else {
-      await uploadFileData(rows, headers);
+      return await uploadFileData(rows, headers);
     }
-    return true;
   };
 
   const processMetaDataData = (metaDataFileData: any[][], thresholdsFileData: any[][]) => {
@@ -355,13 +362,17 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
     ]);
   };
 
-  const uploadFileData = async (fileData: any[][], headers: string[]) => {
+  const uploadFileData = async (
+    fileData: any[][],
+    headers: string[]
+  ): Promise<boolean> => {
     if (!fileData.length) {
       setHasError("File is empty or invalid.");
-      return;
+      return false;
     }
-    actions.updateFileUpload({headers: headers});
+    actions.updateFileUpload({ headers: headers });
     await set("json", fileData);
+    return true;
   };
 
   return (
@@ -379,6 +390,7 @@ const FileUploadStep: FC<IStepProps> = ({ step, goNextStep }) => {
               Drop your file here <br /> or <span>browse</span>
             </h1>
             <button
+              type="button"
               onClick={useExampleFile}
               className="use-example example-button"
             >

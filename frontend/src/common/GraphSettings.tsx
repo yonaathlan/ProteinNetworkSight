@@ -10,8 +10,9 @@ export const copySettings = (settings: GraphSettings, fullCopy: boolean = false)
                 ...settings[key as keyof GraphSettings],
                 options: layoutOptions,
             } as SettingItem;
+        } else {
+            newSettings[key as keyof GraphSettings] = {...settings[key as keyof GraphSettings]} as SettingItem;
         }
-        newSettings[key as keyof GraphSettings] = {...settings[key as keyof GraphSettings]} as SettingItem;
     }
     return newSettings;
 }
