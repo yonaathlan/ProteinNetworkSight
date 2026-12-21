@@ -89,10 +89,16 @@ CyLayout.prototype.getPositions = function getPositions(clusters: LayeredCluster
                 let nodePos: Position = {...clusterCenter};
 
                 if (layer.rank !== 0){
-                    let index = cluster.allNodesSorted.findIndex(element => element.id() === node.id()) - 1;
-                    let theta = (2 * Math.PI * index) / (cluster.allNodesSorted.length - 1);
-                    let relativePos = toCartezian(layerRadius, theta);
-                    nodePos = { x: nodePos.x + relativePos.x, y: nodePos.y + relativePos.y };
+                    const rawIndex = cluster.allNodesSorted.findIndex(
+                        (element) => element.id() === node.id()
+                    );
+                    const denom = cluster.allNodesSorted.length - 1;
+                    if (rawIndex !== -1 && denom > 0) {
+                        const index = rawIndex - 1;
+                        const theta = (2 * Math.PI * index) / denom;
+                        const relativePos = toCartezian(layerRadius, theta);
+                        nodePos = { x: nodePos.x + relativePos.x, y: nodePos.y + relativePos.y };
+                    }
                 }
 
                 allNodePositions[String(node.id())] = nodePos;
@@ -132,13 +138,14 @@ CyLayout.prototype.calcLayerdClusters = function calcLayerdClusters(this: CyLayo
 
     let nodes = this.options.eles.nodes().copy().toArray() as NodeSingular[];
     let addedNodes: Map<String, boolean> = new Map<String, boolean>(
-        nodes.map(node => [node.id(), false])
+        nodes.map(node => [String(node.id()), false])
     );
 
     let clusterRank = 0;
     
     while (nodes.length > 0) {
         const head = this.getHead(nodes);
+        addedNodes.set(String(head.id()), true);
         const neighbors = this.getNeighbors(head, addedNodes);
         let {avg, std} = this.getStatistics(neighbors);
 
@@ -228,9 +235,9 @@ CyLayout.prototype.getStatistics = function getStatistics(this: CyLayout, nodes:
     }
 
     for (let i = 0; i < nodes.length; i++) {
-        let node = nodes[i];
-        if (node.data("linksWeights")){
-            avg += node.data("linksWeights");
+        const weight = nodes[i].data("linksWeights");
+        if (typeof weight === "number" && Number.isFinite(weight)) {
+            avg += weight;
         }
         else {
             console.log("error: node.linksWeights is undefined");
@@ -240,9 +247,9 @@ CyLayout.prototype.getStatistics = function getStatistics(this: CyLayout, nodes:
     avg /= nodes.length;
     
     for (let i = 0; i < nodes.length; i++) {
-        let node = nodes[i];
-        if (node.data("linksWeights")){
-            std += (node.data("linksWeights") - avg) ** 2;
+        const weight = nodes[i].data("linksWeights");
+        if (typeof weight === "number" && Number.isFinite(weight)) {
+            std += (weight - avg) ** 2;
         }
     }
 

@@ -464,6 +464,13 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     const curLayoutRef = useRef<SupportedLayout>(curLayout);
     curLayoutRef.current = curLayout;
 
+    const lastNonPresetLayoutRef = useRef<SupportedLayout>(
+      supportedSettings.layouts.CIRCLE
+    );
+    if (curLayout !== supportedSettings.layouts.PRESET) {
+      lastNonPresetLayoutRef.current = curLayout;
+    }
+
     const curNodeSizeRef = useRef<SupportedNodeSize>(curNodeSize);
     curNodeSizeRef.current = curNodeSize;
 
@@ -512,8 +519,14 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     const myStyleRef = useRef<CytoscapeStyle[]>(myStyle);
     myStyleRef.current = myStyle;
 
-    const rafIdsRef = useRef<Set<number>>(new Set());
     const isMountedRef = useRef(true);
+    useEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
+    const fetchSeqRef = useRef<number>(0);
     const skipViewportSaveRef = useRef<boolean>(false);
 
     const persistUnanimousPositions = useCallback(async (preserveViewport = false) => {
@@ -676,15 +689,21 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         cy.on("click", "node", (event) => {
           const node = event.target;
           const currentGraphData = graphDataRef.current;
-          const clickedNode = (currentGraphData.nodes as ICustomNode[]).find(
-            (n: ICustomNode) => n.id === node.id()
-          );
+          const clickedNode = (
+            (currentGraphData?.nodes as ICustomNode[]) ?? []
+          ).find((n: ICustomNode) => n.id === node.id());
           if (!clickedNode) return;
-          drugs_ref.current = Object.entries(
-            currentGraphData.drugs as { [key: number]: Drug_Info }
-          )
-            .filter(([key]) => clickedNode?.drug?.includes(Number(key)))
-            .map(([key, value]) => ({ ...value, drug_id: Number(key) }));
+          drugs_ref.current = currentGraphData?.drugs
+            ? Object.entries(
+                currentGraphData.drugs as { [key: number]: Drug_Info }
+              )
+                .filter(
+                  ([key]) =>
+                    Array.isArray(clickedNode.drug) &&
+                    clickedNode.drug.includes(Number(key))
+                )
+                .map(([key, value]) => ({ ...value, drug_id: Number(key) }))
+            : [];
           setSelectedNode({ ...clickedNode } as ICustomNode);
           setOpenPanel(true);
         });
@@ -769,118 +788,180 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       );
     };
 
-    const applySavedGraph = useCallback(async () => {
-      const graphLayout = await get(clickedVector + "_layout");
-      if (graphLayout) {
-        applyOpacity(graphLayout.opacity);
-        applyNodeSize(graphLayout.nodeSize);
-        applyNodeColor("pos", graphLayout.color.pos);
-        applyNodeColor("neg", graphLayout.color.neg);
-        setCurNodeSize(graphLayout.nodeSize);
-
-        let layoutName = graphLayout.layout;
-        setCurLayout(layoutName as SupportedLayout);
-
-        const parsedPositions = Array.isArray(graphLayout.positions)
-          ? graphLayout.positions.reduce((positionsObj: any, node: any) => {
-              const nodeId = Object.keys(node)[0];
-              if (isSafeKey(nodeId)) {
-                safeSet(positionsObj, nodeId, node[nodeId]);
-              }
-              return positionsObj;
-            }, Object.create(null))
-          : graphLayout.positions;
-
-        setLayout((prev: any) => ({
-          ...prev,
-          name: supportedSettings.layouts.PRESET,
-          animate: true,
-          fit: true,
-          positions: parsedPositions,
-        }));
-        return true;
-      }
-      return false;
-    }, [clickedVector]);
-
-    const fetchData = useCallback(async () => {
-      try {
-        setIsLoading(true);
-        const newElements: any[] = [];
-        createNodes(newElements, graphDataRef.current.nodes);
-        createLinks(newElements, graphDataRef.current.links);
-        setElements(newElements);
-
-        if (unanimousEnabledRef.current) {
-          if (unanimousFittedFileName !== state.fileName) {
-            unanimousHasFitted = false;
-            unanimousSavedViewport = null;
-            unanimousFittedFileName = state.fileName;
+    const applySavedGraph = useCallback(
+      async (isCancelled?: () => boolean) => {
+        const applySeq = fetchSeqRef.current;
+        const graphLayout = await get(clickedVector + "_layout");
+        if (
+          !isMountedRef.current ||
+          (isCancelled ? isCancelled() : applySeq !== fetchSeqRef.current)
+        ) {
+          return false;
+        }
+        if (graphLayout) {
+          if (graphLayout.opacity !== undefined) {
+            applyOpacity(graphLayout.opacity);
           }
-          const saved = await get("unanimous_layout");
-          const { positions, hadExisting, addedMissingCount } =
-            resolveUnanimousPositions(
-              graphDataRef.current.nodes,
-              graphDataRef.current.links,
-              saved?.positions ?? {}
-            );
-          if (hadExisting) {
-            const shouldFit = !unanimousHasFitted;
-            unanimousHasFitted = true;
-            setCurLayout(supportedSettings.layouts.PRESET);
-            setLayout((prev: any) => ({
-              ...prev,
-              name: supportedSettings.layouts.PRESET,
-              positions,
-              fit: shouldFit,
-              animate: false,
-            }));
-            if (addedMissingCount > 0) {
-              await set("unanimous_layout", {
-                ...(saved ?? {}),
-                positions,
-                layout: saved?.layout ?? curLayoutRef.current,
-                nodeSize: curNodeSizeRef.current,
-                opacity: myStyleRef.current[1].style.opacity,
-                color: curNodeColorRef.current,
-              });
-            }
-          } else {
-            unanimousHasFitted = true;
-            setLayout((prev: any) => ({
-              ...prev,
-              name: curLayoutRef.current,
-              positions: false,
-              fit: true,
-              animate: false,
-            }));
+          if (
+            typeof graphLayout.nodeSize === "number" &&
+            Number.isFinite(graphLayout.nodeSize)
+          ) {
+            applyNodeSize(graphLayout.nodeSize);
+            setCurNodeSize(graphLayout.nodeSize);
           }
-        } else if ((await keys()).includes(clickedVector + "_layout")) {
-          await applySavedGraph();
-        } else {
+          if (graphLayout.color?.pos) {
+            applyNodeColor("pos", graphLayout.color.pos);
+          }
+          if (graphLayout.color?.neg) {
+            applyNodeColor("neg", graphLayout.color.neg);
+          }
+          if (graphLayout.layout) {
+            setCurLayout(graphLayout.layout as SupportedLayout);
+          }
+
+          const parsedPositions = Array.isArray(graphLayout.positions)
+            ? graphLayout.positions.reduce((positionsObj: any, node: any) => {
+                const nodeId = Object.keys(node)[0];
+                if (isSafeKey(nodeId)) {
+                  safeSet(positionsObj, nodeId, node[nodeId]);
+                }
+                return positionsObj;
+              }, Object.create(null))
+            : graphLayout.positions;
+
           setLayout((prev: any) => ({
             ...prev,
-            name: curLayoutRef.current,
-            positions: false,
+            name: supportedSettings.layouts.PRESET,
+            animate: true,
             fit: true,
+            positions: parsedPositions,
           }));
+          return true;
         }
-      } catch (error) {
-        console.error("Error loading graph data", error);
-      } finally {
-        setIsLoading(false);
-      }
-    }, [clickedVector, applySavedGraph]);
+        return false;
+      },
+      [clickedVector]
+    );
+
+    const fetchData = useCallback(
+      async (isCancelled?: () => boolean) => {
+        const requestId = ++fetchSeqRef.current;
+        const isStale = () =>
+          !isMountedRef.current ||
+          requestId !== fetchSeqRef.current ||
+          Boolean(isCancelled?.());
+
+        const resolveNonPresetLayout = (): SupportedLayout => {
+          const candidate =
+            curLayoutRef.current === supportedSettings.layouts.PRESET
+              ? lastNonPresetLayoutRef.current
+              : curLayoutRef.current;
+          return candidate === supportedSettings.layouts.PRESET
+            ? supportedSettings.layouts.CIRCLE
+            : candidate;
+        };
+
+        try {
+          setIsLoading(true);
+          const newElements: any[] = [];
+          createNodes(newElements, graphDataRef.current.nodes);
+          createLinks(newElements, graphDataRef.current.links);
+          setElements(newElements);
+
+          if (unanimousEnabledRef.current) {
+            if (unanimousFittedFileName !== state.fileName) {
+              unanimousHasFitted = false;
+              unanimousSavedViewport = null;
+              unanimousFittedFileName = state.fileName;
+            }
+            const saved = await get("unanimous_layout");
+            if (isStale()) return;
+
+            const { positions, hadExisting, addedMissingCount } =
+              resolveUnanimousPositions(
+                graphDataRef.current.nodes,
+                graphDataRef.current.links,
+                saved?.positions ?? {}
+              );
+            if (hadExisting) {
+              const shouldFit = !unanimousHasFitted;
+              unanimousHasFitted = true;
+              setCurLayout(supportedSettings.layouts.PRESET);
+              setLayout((prev: any) => ({
+                ...prev,
+                name: supportedSettings.layouts.PRESET,
+                positions,
+                fit: shouldFit,
+                animate: false,
+              }));
+              if (addedMissingCount > 0) {
+                await set("unanimous_layout", {
+                  ...(saved ?? {}),
+                  positions,
+                  layout: saved?.layout ?? lastNonPresetLayoutRef.current,
+                  nodeSize: curNodeSizeRef.current,
+                  opacity: myStyleRef.current[1].style.opacity,
+                  color: curNodeColorRef.current,
+                });
+                if (isStale()) return;
+              }
+            } else {
+              const nextLayoutName = resolveNonPresetLayout();
+              if (curLayoutRef.current !== nextLayoutName) {
+                setCurLayout(nextLayoutName);
+              }
+              unanimousHasFitted = true;
+              setLayout((prev: any) => ({
+                ...prev,
+                name: nextLayoutName,
+                positions: false,
+                fit: true,
+                animate: false,
+              }));
+            }
+          } else {
+            const storedKeys = await keys();
+            if (isStale()) return;
+
+            if (storedKeys.includes(clickedVector + "_layout")) {
+              await applySavedGraph(isStale);
+              if (isStale()) return;
+            } else {
+              const nextLayoutName = resolveNonPresetLayout();
+              if (curLayoutRef.current !== nextLayoutName) {
+                setCurLayout(nextLayoutName);
+              }
+              setLayout((prev: any) => ({
+                ...prev,
+                name: nextLayoutName,
+                positions: false,
+                fit: true,
+              }));
+            }
+          }
+        } catch (error) {
+          if (!isStale()) {
+            console.error("Error loading graph data", error);
+          }
+        } finally {
+          if (!isStale()) {
+            setIsLoading(false);
+          }
+        }
+      },
+      [clickedVector, applySavedGraph]
+    );
 
     useEffect(() => {
       let cancelled = false;
       const run = async () => {
         if (cancelled) return;
-        await fetchData();
+        await fetchData(() => cancelled);
       };
       run();
       return () => {
         cancelled = true;
+        fetchSeqRef.current += 1;
       };
     }, [graphData, clickedVector, unanimousLayoutEnabled, fetchData]);
 
@@ -956,14 +1037,14 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
 
     const saveGraph = async () => {
       try {
-        const nodePositions = cyRef.current?.nodes().map((node) => {
+        const cy = cyRef.current;
+        if (!cy || cy.destroyed()) {
+          return false;
+        }
+        const nodePositions = cy.nodes().map((node) => {
           const positionObj = node.position();
           return { [node.id()]: { x: positionObj.x, y: positionObj.y } };
         });
-
-        if (nodePositions === undefined) {
-          return false;
-        }
 
         const graphLayout = {
           positions: [...nodePositions],
@@ -973,7 +1054,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           opacity: myStyle[1].style.opacity,
           color: curNodeColor,
         };
-        set(clickedVector + "_layout", graphLayout);
+        await set(clickedVector + "_layout", graphLayout);
         return true;
       } catch (error) {
         console.error("Error saving node positions to IndexedDB", error);
@@ -983,33 +1064,31 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
 
     const getGraphBlob = (type: SupportedFileType) => {
       const cy = cyRef.current;
-      if (cy) {
-        let blob: Blob;
-        switch (type) {
-          case supportedSettings.fileTypes.SVG:
-            blob = new Blob([cy.svg()], {
-              type: "image/svg+xml;charset=utf-8",
-            });
-            break;
-          case supportedSettings.fileTypes.PNG:
-            blob = cy.png({ output: "blob", full: true });
-            break;
-          case supportedSettings.fileTypes.JSON:
-            blob = new Blob([JSON.stringify(cy.json())], {
-              type: "application/json",
-            });
-            break;
-          default:
-            return null;
-        }
-        return blob;
+      if (!cy || cy.destroyed()) return null;
+      let blob: Blob;
+      switch (type) {
+        case supportedSettings.fileTypes.SVG:
+          blob = new Blob([cy.svg()], {
+            type: "image/svg+xml;charset=utf-8",
+          });
+          break;
+        case supportedSettings.fileTypes.PNG:
+          blob = cy.png({ output: "blob", full: true });
+          break;
+        case supportedSettings.fileTypes.JSON:
+          blob = new Blob([JSON.stringify(cy.json())], {
+            type: "application/json",
+          });
+          break;
+        default:
+          return null;
       }
-      return null;
+      return blob;
     };
 
     const downloadGraph = async (type: SupportedFileType) => {
       const cy = cyRef.current;
-      if (cy) {
+      if (cy && !cy.destroyed()) {
         const blob = getGraphBlob(type);
         if (!blob) return;
         const baseName = sanitizeFilename(state.fileName.split(".")[0] || "graph");
@@ -1020,10 +1099,6 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
 
     useEffect(() => {
       return () => {
-        isMountedRef.current = false;
-        rafIdsRef.current.forEach((id) => window.cancelAnimationFrame(id));
-        rafIdsRef.current.clear();
-
         const activeLayout = layoutRef.current;
         const cy = cyRef.current;
 
@@ -1036,31 +1111,8 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         cy?.stop(true, true);
         cyRef.current = null;
         initializedCyRef.current = null;
-        isMountedRef.current = true;
       };
     }, [clickedVector]);
-
-    useEffect(() => {
-      const originalRaf = window.requestAnimationFrame;
-      const originalCaf = window.cancelAnimationFrame;
-
-      window.requestAnimationFrame = (cb) => {
-        const id = originalRaf((timestamp) => {
-          rafIdsRef.current.delete(id);
-          if (isMountedRef.current) cb(timestamp);
-        });
-        rafIdsRef.current.add(id);
-        return id;
-      };
-
-      return () => {
-        isMountedRef.current = false;
-        rafIdsRef.current.forEach((id) => originalCaf(id));
-        rafIdsRef.current.clear();
-        window.requestAnimationFrame = originalRaf;
-        window.cancelAnimationFrame = originalCaf;
-      };
-    }, []);
 
     const stopLayout = () => {
       try {
@@ -1087,48 +1139,69 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     };
 
     const replaceNames = async () => {
-      if (cyRef.current) {
-        const nameStringMap: INamesStringMap | undefined =
-          await get("namesStringMap");
-        if (!nameStringMap) return;
-        cyRef.current.nodes().forEach(function (node) {
-          const entry = safeGet(nameStringMap, node.id());
-          const newName = showingSTRINGNames || !entry
+      const initialCy = cyRef.current;
+      if (!initialCy || initialCy.destroyed()) return;
+
+      let nameStringMap: INamesStringMap | undefined;
+      try {
+        nameStringMap = await get("namesStringMap");
+      } catch (error) {
+        console.error("Error reading namesStringMap", error);
+        return;
+      }
+
+      const currentCy = cyRef.current;
+      if (
+        !isMountedRef.current ||
+        !currentCy ||
+        currentCy.destroyed() ||
+        currentCy !== initialCy
+      ) {
+        return;
+      }
+      if (!nameStringMap) return;
+
+      currentCy.nodes().forEach(function (node) {
+        const entry = safeGet(nameStringMap, node.id());
+        const newName =
+          showingSTRINGNames || !entry
             ? node.id()
             : entry.stringName + getMod(node.id());
-          node.data("label", newName);
-        });
-        setShowingSTRINGNames(!showingSTRINGNames);
-      }
+        node.data("label", newName);
+      });
+      setShowingSTRINGNames((prev) => !prev);
     };
 
     const applyLayout = async (name: SupportedLayout, animate: boolean) => {
-      if (cyRef.current) {
-        if (name === supportedSettings.layouts.PRESET) {
-          if (!(await applySavedGraph())) {
-            alert(
-              "there is no saved layout. \nto save a layout open the submenu and click 'save'"
-            );
-            return;
-          }
-        } else if (
-          name === supportedSettings.layouts.CISE &&
-          graphData.nodes.length === 0
-        ) {
-          setTimeout(() => {
-            alertLoading();
-          }, 300);
+      const cy = cyRef.current;
+      if (!isMountedRef.current || !cy || cy.destroyed()) return;
+
+      if (name === supportedSettings.layouts.PRESET) {
+        const applied = await applySavedGraph();
+        if (!isMountedRef.current) return;
+        if (!applied) {
+          alert(
+            "there is no saved layout. \nto save a layout open the submenu and click 'save'"
+          );
           return;
-        } else {
-          setCurLayout(name);
-          setLayout({
-            ...layout,
-            name: name,
-            positions: false,
-            animate: animate,
-            fit: true,
-          });
         }
+      } else if (
+        name === supportedSettings.layouts.CISE &&
+        graphDataRef.current.nodes.length === 0
+      ) {
+        setTimeout(() => {
+          if (isMountedRef.current) alertLoading();
+        }, 300);
+        return;
+      } else {
+        setCurLayout(name);
+        setLayout((prev: any) => ({
+          ...prev,
+          name: name,
+          positions: false,
+          animate: animate,
+          fit: true,
+        }));
       }
     };
 

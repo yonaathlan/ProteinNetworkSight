@@ -27,13 +27,18 @@ const Panel: FC<IPanelProps> = ({
   const [isDrugDetailModalOpen, setIsDrugDetailModalOpen] = useState(false);
 
   function getDrugComponent() {
-    if (node == undefined || node.drug == undefined || node.drug.length == 0) {
+    if (
+      node == undefined ||
+      !Array.isArray(node.drug) ||
+      node.drug.length === 0 ||
+      !Array.isArray(drugs) ||
+      drugs.length === 0
+    ) {
       return "drugs not found";
     }
-    console.log(drugs);
     const drugsComponent = drugs.map((drug, index) => {
       const key = drug.drug_id;
-      const ending = index == node.drug.length - 1 ? "" : ", ";
+      const ending = index === drugs.length - 1 ? "" : ", ";
 
       if (drug.DrugBank_ID == undefined || drug.DrugBank_ID == null || drug.DrugBank_ID == "None"){
         return (
@@ -51,7 +56,10 @@ const Panel: FC<IPanelProps> = ({
     })
 
     drugsComponent.push(
-      <button onClick={() => setIsDrugDetailModalOpen(true)}>
+      <button
+        key="view-additional-info"
+        onClick={() => setIsDrugDetailModalOpen(true)}
+      >
         view additional information
       </button>
     )
@@ -168,7 +176,7 @@ const Panel: FC<IPanelProps> = ({
         </p>
         <p className="paragraph-style">
           <span className="panel-container-span">Links:</span>
-          {node?.links.join(', ')}
+          {node && Array.isArray(node.links) ? node.links.join(', ') : ''}
         </p>
         {node && (
           <div className="optimizer-panel-section">
@@ -347,7 +355,7 @@ const Panel: FC<IPanelProps> = ({
           </div>
         )}
       </div>
-      {isDrugDetailModalOpen && (
+      {isDrugDetailModalOpen && Array.isArray(drugs) && drugs.length > 0 && (
         <DrugDetailModal
           data={drugs}
           main_target={String(node?.id)}
