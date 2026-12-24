@@ -165,6 +165,7 @@ function makeGraphData(
       {
         id: "P1",
         string_name: "STR_P1",
+        color: "#0047AB",
         linksWeights: 2,
         size: 1.5,
         info: "Protein 1",
@@ -174,6 +175,7 @@ function makeGraphData(
       {
         id: "P2",
         string_name: "STR_P2",
+        color: "#ff0000",
         linksWeights: 1,
         size: -1.0,
         info: "Protein 2",
@@ -655,6 +657,7 @@ describe("Branch B Frontend Bug Reproductions (BUG-15, BUG-16, BUG-17, BUG-18, B
       const node: ICustomNode = {
         id: "P1",
         string_name: "STR_P1",
+        color: "#0047AB",
         linksWeights: 2,
         size: 1.5,
         info: "Protein 1",
@@ -678,6 +681,7 @@ describe("Branch B Frontend Bug Reproductions (BUG-15, BUG-16, BUG-17, BUG-18, B
       const node: ICustomNode = {
         id: "P1",
         string_name: "STR_P1",
+        color: "#0047AB",
         linksWeights: 2,
         size: 1.5,
         info: "Protein 1",
