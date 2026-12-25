@@ -8,7 +8,9 @@ import GraphBar from "../bars/GraphBar";
 import TableComponent from "../components/Table";
 import { useStateMachine } from "little-state-machine";
 import {
+  updateImpactResult,
   updateIsLoading,
+  updateOptimizerResult,
   updateShowError,
   updateThresholds,
   updateTooManyModal,
@@ -25,6 +27,7 @@ import { getSuperpositionKey } from "../common/superposition";
 import { simulateImpact } from "../common/impact";
 import { optimizeTargets } from "../common/optimizer";
 import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
+import { MAX_NODES_PER_GRAPH } from "../Constants";
 
 const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const { state, actions } = useStateMachine({
@@ -32,7 +35,11 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     updateShowError,
     updateThresholds,
     updateTooManyModal,
+    updateImpactResult,
+    updateOptimizerResult,
   });
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
 
   const [selectedVectors, setSelectedVectors] = useState<string[]>(() =>
     state.vectorsHeaders.length > 0 ? [state.vectorsHeaders[0]] : []
@@ -71,6 +78,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const [impactResult, setImpactResult] = useState<ImpactResponse | null>(null);
   const [impactLoading, setImpactLoading] = useState<boolean>(false);
   const [impactError, setImpactError] = useState<string | null>(null);
+  const [blockedSeeds, setBlockedSeeds] = useState<string[]>([]);
+  const blockedSeedsRef = useRef<string[]>(blockedSeeds);
+  blockedSeedsRef.current = blockedSeeds;
   const impactAbortRef = useRef<AbortController | null>(null);
   const impactRequestSeqRef = useRef<number>(0);
 
@@ -82,9 +92,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     useState<boolean>(false);
   const [excludedIds, setExcludedIds] = useState<string[]>([]);
   const [propagationMode, setPropagationMode] =
-    useState<PropagationMode>("decay");
-  const [maxTargets, setMaxTargets] = useState<number>(3);
-  const [maxHops, setMaxHops] = useState<number>(3);
+    useState<PropagationMode>("binary_hop");
+  const [maxTargets, setMaxTargets] = useState<number>(MAX_NODES_PER_GRAPH);
+  const [maxHops, setMaxHops] = useState<number>(1);
 
   const optimizerAbortRef = useRef<AbortController | null>(null);
   const optimizerRequestSeqRef = useRef<number>(0);
@@ -110,9 +120,12 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
       impactAbortRef.current = null;
     }
     impactRequestSeqRef.current += 1;
+    blockedSeedsRef.current = [];
+    setBlockedSeeds([]);
     setImpactResult(null);
     setImpactLoading(false);
     setImpactError(null);
+    actionsRef.current.updateImpactResult({ impactResult: null });
   }, []);
 
   const handleClearOptimizer = useCallback((resetExcluded = false) => {
@@ -124,6 +137,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     setOptimizerResult(null);
     setOptimizerLoading(false);
     setOptimizerError(null);
+    actionsRef.current.updateOptimizerResult({ optimizerResult: null });
     if (resetExcluded) {
       excludedIdsRef.current = [];
       setExcludedIds([]);
@@ -309,6 +323,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           return;
         }
         setOptimizerResult(res);
+        actionsRef.current.updateOptimizerResult({ optimizerResult: res });
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -349,8 +364,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     [handleRunOptimizer]
   );
 
-  const handleSimulateImpact = async (seedOrSeeds: string | string[]) => {
-    const seeds = Array.isArray(seedOrSeeds) ? seedOrSeeds : [seedOrSeeds];
+  const runImpactSimulation = useCallback(async (seeds: string[]) => {
     if (seeds.length === 0) return;
 
     if (impactAbortRef.current) {
@@ -359,16 +373,19 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     const controller = new AbortController();
     impactAbortRef.current = controller;
     const seq = ++impactRequestSeqRef.current;
-    const graphKey = activeKey;
+    const graphKey = activeKeyRef.current;
 
     setImpactLoading(true);
     setImpactError(null);
 
     try {
       const res = await simulateImpact(
-        graphData,
+        graphDataRef.current,
         seeds,
-        { propagation_mode: propagationMode, max_hops: maxHops },
+        {
+          propagation_mode: propagationModeRef.current,
+          max_hops: maxHopsRef.current,
+        },
         controller.signal
       );
       if (
@@ -379,6 +396,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
         return;
       }
       setImpactResult(res);
+      actionsRef.current.updateImpactResult({ impactResult: res });
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -400,7 +418,46 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
         setImpactLoading(false);
       }
     }
-  };
+  }, []);
+
+  const handleAddBlockedSeed = useCallback(
+    (nodeId: string) => {
+      const prev = blockedSeedsRef.current;
+      const nextSeeds = prev.includes(nodeId) ? prev : [...prev, nodeId];
+      blockedSeedsRef.current = nextSeeds;
+      setBlockedSeeds(nextSeeds);
+      return runImpactSimulation(nextSeeds);
+    },
+    [runImpactSimulation]
+  );
+
+  const handleRemoveBlockedSeed = useCallback(
+    (nodeId: string) => {
+      const nextSeeds = blockedSeedsRef.current.filter((id) => id !== nodeId);
+      if (nextSeeds.length === 0) {
+        handleClearImpact();
+        return;
+      }
+      blockedSeedsRef.current = nextSeeds;
+      setBlockedSeeds(nextSeeds);
+      return runImpactSimulation(nextSeeds);
+    },
+    [handleClearImpact, runImpactSimulation]
+  );
+
+  const handleSimulateImpact = useCallback(
+    (seedOrSeeds: string | string[]) => {
+      if (Array.isArray(seedOrSeeds)) {
+        const nextSeeds = Array.from(new Set(seedOrSeeds));
+        if (nextSeeds.length === 0) return;
+        blockedSeedsRef.current = nextSeeds;
+        setBlockedSeeds(nextSeeds);
+        return runImpactSimulation(nextSeeds);
+      }
+      return handleAddBlockedSeed(seedOrSeeds);
+    },
+    [handleAddBlockedSeed, runImpactSimulation]
+  );
 
   const handleToggleVector = (vector: string) => {
     currGraphRef.current?.stopLayout();
@@ -527,16 +584,32 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                   type="number"
                   aria-label="Max Targets (k)"
                   min={1}
-                  max={20}
+                  max={MAX_NODES_PER_GRAPH}
                   value={maxTargets}
                   onChange={(e) => {
                     const parsed = Number(e.target.value);
                     if (Number.isInteger(parsed)) {
-                      setMaxTargets(Math.max(1, Math.min(20, parsed)));
+                      setMaxTargets(
+                        Math.max(1, Math.min(MAX_NODES_PER_GRAPH, parsed))
+                      );
                     }
                   }}
                 />
               </label>
+              <button
+                type="button"
+                className="optimizer-preset-btn"
+                onClick={() => setMaxTargets(3)}
+              >
+                k = 3
+              </button>
+              <button
+                type="button"
+                className="optimizer-preset-btn"
+                onClick={() => setMaxTargets(MAX_NODES_PER_GRAPH)}
+              >
+                Max
+              </button>
               <label className="optimizer-control">
                 Hops:
                 <input
@@ -748,6 +821,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                 impactResult={impactResult}
                 impactLoading={impactLoading}
                 impactError={impactError}
+                blockedSeeds={blockedSeeds}
+                onAddBlockedSeed={handleAddBlockedSeed}
+                onRemoveBlockedSeed={handleRemoveBlockedSeed}
                 onSimulateImpact={handleSimulateImpact}
                 onClearImpact={handleClearImpact}
                 optimizerResult={optimizerResult}

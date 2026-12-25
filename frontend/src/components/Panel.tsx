@@ -17,6 +17,9 @@ const Panel: FC<IPanelProps> = ({
   impactResult,
   impactLoading,
   impactError,
+  blockedSeeds = [],
+  onAddBlockedSeed,
+  onRemoveBlockedSeed,
   onSimulateImpact,
   onClearImpact,
   optimizerResult,
@@ -255,21 +258,48 @@ const Panel: FC<IPanelProps> = ({
               <button
                 type="button"
                 className="impact-simulate-btn"
-                disabled={Boolean(impactLoading) || !node || !onSimulateImpact}
-                onClick={() => node && onSimulateImpact?.(node.id)}
+                disabled={
+                  Boolean(impactLoading) ||
+                  !node ||
+                  (!onAddBlockedSeed && !onSimulateImpact)
+                }
+                onClick={() =>
+                  node &&
+                  (onAddBlockedSeed
+                    ? onAddBlockedSeed(node.id)
+                    : onSimulateImpact?.(node.id))
+                }
               >
                 {impactLoading ? "Simulating..." : "Simulate Block / Impact"}
               </button>
-              {(impactResult != null || impactError != null) && (
+              {(blockedSeeds.length > 0 ||
+                impactResult != null ||
+                impactError != null) && (
                 <button
                   type="button"
                   className="impact-clear-btn"
                   onClick={() => onClearImpact?.()}
                 >
-                  Clear Impact
+                  Clear All
                 </button>
               )}
             </div>
+            {blockedSeeds.length > 0 && (
+              <div className="impact-seed-chips">
+                {blockedSeeds.map((seedId) => (
+                  <button
+                    key={seedId}
+                    type="button"
+                    className="impact-seed-chip"
+                    aria-label={`Remove blocked seed ${seedId}`}
+                    disabled={Boolean(impactLoading)}
+                    onClick={() => onRemoveBlockedSeed?.(seedId)}
+                  >
+                    {seedId} ×
+                  </button>
+                ))}
+              </div>
+            )}
             {impactError && (
               <div className="impact-error" role="alert">
                 {impactError}

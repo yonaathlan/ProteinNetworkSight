@@ -160,8 +160,62 @@ describe("Panel Cascade Impact Simulation controls and display", () => {
       screen.getByText(/TP53 --\(0\.95\)--> MDM2 --\(0\.82\)--> CDKN1A/)
     ).toBeInTheDocument();
 
-    const clearBtn = screen.getByRole("button", { name: /Clear Impact/i });
+    const clearBtn = screen.getByRole("button", { name: /Clear All/i });
     fireEvent.click(clearBtn);
     expect(onClearImpact).toHaveBeenCalledTimes(1);
+  });
+
+  test("cumulative manual blocking uses onAddBlockedSeed, falls back to onSimulateImpact, renders removable chips, and Clear All invokes onClearImpact", () => {
+    const onAddBlockedSeed = jest.fn();
+    const onRemoveBlockedSeed = jest.fn();
+    const onSimulateImpact = jest.fn();
+    const onClearImpact = jest.fn();
+
+    // 1. onAddBlockedSeed supplied without onSimulateImpact keeps button enabled
+    const { rerender } = render(
+      <Panel
+        node={mockNode}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+        blockedSeeds={["TP53", "MDM2"]}
+        onAddBlockedSeed={onAddBlockedSeed}
+        onRemoveBlockedSeed={onRemoveBlockedSeed}
+        onClearImpact={onClearImpact}
+      />
+    );
+
+    const simulateBtn = screen.getByRole("button", {
+      name: /Simulate Block \/ Impact/i,
+    });
+    expect(simulateBtn).toBeEnabled();
+    fireEvent.click(simulateBtn);
+    expect(onAddBlockedSeed).toHaveBeenCalledWith("TP53");
+
+    const removeMdM2Chip = screen.getByRole("button", {
+      name: "Remove blocked seed MDM2",
+    });
+    expect(removeMdM2Chip).toHaveTextContent("MDM2 ×");
+    fireEvent.click(removeMdM2Chip);
+    expect(onRemoveBlockedSeed).toHaveBeenCalledWith("MDM2");
+
+    const clearAllBtn = screen.getByRole("button", { name: /Clear All/i });
+    fireEvent.click(clearAllBtn);
+    expect(onClearImpact).toHaveBeenCalledTimes(1);
+
+    // 2. Falls back to onSimulateImpact when onAddBlockedSeed is omitted
+    rerender(
+      <Panel
+        node={mockNode}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+        onSimulateImpact={onSimulateImpact}
+      />
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Simulate Block \/ Impact/i })
+    );
+    expect(onSimulateImpact).toHaveBeenCalledWith("TP53");
   });
 });

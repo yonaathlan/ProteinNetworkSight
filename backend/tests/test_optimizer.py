@@ -41,12 +41,22 @@ def test_binary_hop_and_decay_modes_on_simulate_impact_and_api_impact(client):
         {"source": "C", "target": "D", "score": 0.99},
     ]
 
-    # Default (decay) stops at A because 0.05 * 0.7 = 0.035 < 0.15
+    # Default propagation_mode is binary_hop, so weak edge weights propagate within max_hops=2
     res_default = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.15, max_hops=2)
-    assert res_default["params"]["propagation_mode"] == "decay"
-    assert res_default["params"]["gamma"] == pytest.approx(0.7)
-    assert res_default["params"]["min_impact"] == pytest.approx(0.15)
-    assert set(res_default["impactedByNode"].keys()) == {"A"}
+    assert res_default["params"]["propagation_mode"] == "binary_hop"
+    assert res_default["params"]["gamma"] is None
+    assert res_default["params"]["min_impact"] is None
+    assert res_default["params"]["max_hops"] == 2
+    assert set(res_default["impactedByNode"].keys()) == {"A", "B", "C"}
+
+    # Explicit decay stops at A because 0.05 * 0.7 = 0.035 < 0.15
+    res_decay = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.15, max_hops=2
+    )
+    assert res_decay["params"]["propagation_mode"] == "decay"
+    assert res_decay["params"]["gamma"] == pytest.approx(0.7)
+    assert res_decay["params"]["min_impact"] == pytest.approx(0.15)
+    assert set(res_decay["impactedByNode"].keys()) == {"A"}
 
     # binary_hop ignores gamma and min_impact, bounds strictly by max_hops=2
     res_bin = simulate_impact(
@@ -200,6 +210,7 @@ def test_excluded_ids_all_excluded_and_druggability_gap():
             {"source": "D1", "target": "LEAF", "score": 0.5},
             {"source": "D2", "target": "LEAF", "score": 0.4},
         ],
+        "propagation_mode": "decay",
         "max_targets": 2,
         "excluded_ids": ["D1"],
     }
@@ -370,7 +381,7 @@ def test_api_optimize_database_free_and_400_validation(client, monkeypatch):
         )
 
     # Invalid max_targets / k
-    for bad_k in (0, -1, 21, True, "3", 1.5):
+    for bad_k in (0, -1, 501, True, "3", 1.5):
         assert (
             client.post(
                 "/api/optimize",
@@ -507,3 +518,93 @@ def test_math_comb_skipped_when_candidates_large(monkeypatch):
     res = optimize_targets({"nodes": nodes, "links": [], "max_targets": 5})
     assert res["unconstrained"]["solver"] == "celf_greedy"
     assert res["unconstrained"]["targetCount"] == 5
+
+
+def test_optimizer_defaults_and_large_k_budget_safety(monkeypatch):
+    nodes = [
+        {"id": f"N{i:03d}", "size": float(i + 1), "drug": [i + 1] if i % 2 == 0 else []}
+        for i in range(130)
+    ]
+    eval_calls = 0
+    real_consume = optimizer._consume_eval_budget
+
+    def spy_consume(budget):
+        nonlocal eval_calls
+        real_consume(budget)
+        eval_calls = budget["evals"]
+
+    monkeypatch.setattr(optimizer, "_consume_eval_budget", spy_consume)
+
+    res = optimize_targets({"nodes": nodes, "links": []})
+    assert res["params"]["propagation_mode"] == "binary_hop"
+    assert res["params"]["max_hops"] == 1
+    assert res["params"]["max_targets"] == 500
+    assert res["unconstrained"]["solver"] == "celf_greedy"
+    assert res["unconstrained"]["targetCount"] == 130
+    assert res["druggableConstrained"]["targetCount"] == 65
+    assert eval_calls <= optimizer.MAX_TOTAL_OPTIMIZER_EVALS
+
+
+def test_optimizer_connected_500_node_budget_holds(monkeypatch):
+    # Connected 500-node graph (hub-connected path) under default k=500
+    n_nodes = 500
+    nodes = [
+        {"id": f"P{i:03d}", "size": 1.0 + (i % 5) * 0.1, "drug": [i + 1] if i % 2 == 0 else []}
+        for i in range(n_nodes)
+    ]
+    links = [
+        {"source": f"P{i:03d}", "target": f"P{i + 1:03d}", "score": 0.9}
+        for i in range(n_nodes - 1)
+    ]
+    eval_calls = 0
+    real_consume = optimizer._consume_eval_budget
+
+    def spy_consume(budget):
+        nonlocal eval_calls
+        real_consume(budget)
+        eval_calls = budget["evals"]
+
+    monkeypatch.setattr(optimizer, "_consume_eval_budget", spy_consume)
+
+    res = optimize_targets({"nodes": nodes, "links": links})
+    assert res["params"]["max_targets"] == 500
+    assert res["unconstrained"]["solver"] == "celf_greedy"
+    assert res["unconstrained"]["collapseScore"] == pytest.approx(100.0)
+    assert eval_calls <= optimizer.MAX_TOTAL_OPTIMIZER_EVALS
+
+
+def test_optimizer_large_k_near_n_candidates_routes_to_celf(monkeypatch):
+    nodes = [
+        {"id": f"N{i:03d}", "size": 1.0, "drug": [1]}
+        for i in range(100)
+    ]
+    monkeypatch.setattr(
+        optimizer,
+        "_run_branch_and_bound",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("_run_branch_and_bound should not be called for large k near n_candidates")
+        ),
+    )
+
+    res = optimize_targets({"nodes": nodes, "links": [], "max_targets": 99})
+    assert res["unconstrained"]["solver"] == "celf_greedy"
+    assert res["unconstrained"]["targetCount"] == 99
+
+
+def test_truncated_bnb_linear_ordering_uses_solo_collapse_not_sorted_ids(monkeypatch):
+    # Nodes where lexicographic ID order ('A' < 'B' < 'C' < 'D') differs from soloCollapseScore order
+    nodes = [
+        {"id": "A", "size": 1.0, "drug": [1]},
+        {"id": "B", "size": 2.0, "drug": [2]},
+        {"id": "C", "size": 3.0, "drug": [3]},
+        {"id": "D", "size": 4.0, "drug": [4]},
+    ]
+    with monkeypatch.context() as m:
+        m.setattr(optimizer, "EXACT_BNB_MAX_EVALS", 1)
+        m.setattr(optimizer, "MAX_QUADRATIC_ORDERING_TARGETS", 1)
+        res = optimize_targets({"nodes": nodes, "links": [], "max_targets": 3})
+
+    # Truncated BnB emits solver='celf_greedy' and returns sorted IDs ["B", "C", "D"];
+    # linear ordering must sort by soloCollapseScore descending -> ["D", "C", "B"].
+    assert res["unconstrained"]["solver"] == "celf_greedy"
+    assert res["unconstrained"]["targetIds"] == ["D", "C", "B"]

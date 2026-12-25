@@ -106,6 +106,20 @@
     cursor: pointer;
 }
 
+.optimizer-preset-btn {
+    background-color: #ffffff;
+    color: #374151;
+    border: 1px solid #d1d5db;
+    border-radius: 4px;
+    padding: 4px 8px;
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.optimizer-preset-btn:hover {
+    background-color: #f3f4f6;
+}
+
 .optimizer-excluded-chips {
     display: flex;
     flex-wrap: wrap;

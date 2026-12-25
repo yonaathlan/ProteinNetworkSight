@@ -35,7 +35,9 @@ def test_linear_cascade():
         {"source": "A", "target": "B", "score": 0.9},
         {"source": "B", "target": "C", "score": 0.8},
     ]
-    res = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.1, max_hops=3)
+    res = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=3
+    )
 
     assert res["seeds"] == ["A"]
     assert res["impactedCount"] == 3
@@ -73,7 +75,9 @@ def test_cycles_terminate_and_forbid_revisiting_seed_or_path_nodes():
         {"source": "B", "target": "C", "score": 0.8},
         {"source": "C", "target": "A", "score": 0.4},
     ]
-    res = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.05, max_hops=5)
+    res = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.05, max_hops=5
+    )
 
     by_node = res["impactedByNode"]
     assert by_node["A"]["hop"] == 0
@@ -95,7 +99,9 @@ def test_multiple_paths_strongest_wins_and_frontier_path_consistency():
         {"source": "C", "target": "D", "score": 0.95},
     ]
 
-    res_2 = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.10, max_hops=2)
+    res_2 = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.10, max_hops=2
+    )
     by_node_2 = res_2["impactedByNode"]
     assert by_node_2["C"]["hop"] == 2
     assert by_node_2["C"]["impact"] == pytest.approx(round(0.95 * 0.7 * 0.95 * 0.7, 6))
@@ -107,7 +113,9 @@ def test_multiple_paths_strongest_wins_and_frontier_path_consistency():
     assert [s["node"] for s in by_node_2["D"]["path"]] == ["A", "C", "D"]
     assert len(by_node_2["D"]["path"]) == by_node_2["D"]["hop"] + 1
 
-    res_3 = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.10, max_hops=3)
+    res_3 = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.10, max_hops=3
+    )
     by_node_3 = res_3["impactedByNode"]
     assert by_node_3["D"]["hop"] == 3
     assert by_node_3["D"]["impact"] == pytest.approx(
@@ -125,12 +133,16 @@ def test_gamma_min_impact_and_max_hops_cutoff():
         {"source": "C", "target": "D", "score": 0.9},
     ]
     # B = 0.9 * 0.7 = 0.63; C = 0.63 * 0.5 * 0.7 = 0.2205; D = 0.2205 * 0.9 * 0.7 = 0.138915
-    res_thresh = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.20, max_hops=5)
+    res_thresh = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.20, max_hops=5
+    )
     assert set(res_thresh["impactedByNode"].keys()) == {"A", "B", "C"}
     assert "3" not in res_thresh["hops"]
     assert res_thresh["impactedWeight"] == pytest.approx(round(1.0 + 0.63 + 0.2205, 6))
 
-    res_hops = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.05, max_hops=1)
+    res_hops = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.05, max_hops=1
+    )
     assert set(res_hops["impactedByNode"].keys()) == {"A", "B"}
     assert list(res_hops["hops"].keys()) == ["1"]
 
@@ -155,9 +167,15 @@ def test_superposition_weighted_collapse_score():
         {"id": "LEAF2", "size": 1.0, "overlapCount": 1},
     ]
 
-    res_low = simulate_impact(low_overlap_nodes, links, ["LEAF2"], gamma=0.7, min_impact=0.1, max_hops=3)
-    res_high_leaf = simulate_impact(high_overlap_nodes, links, ["LEAF2"], gamma=0.7, min_impact=0.1, max_hops=3)
-    res_high_hub = simulate_impact(high_overlap_nodes, links, ["HUB"], gamma=0.7, min_impact=0.1, max_hops=3)
+    res_low = simulate_impact(
+        low_overlap_nodes, links, ["LEAF2"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=3
+    )
+    res_high_leaf = simulate_impact(
+        high_overlap_nodes, links, ["LEAF2"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=3
+    )
+    res_high_hub = simulate_impact(
+        high_overlap_nodes, links, ["HUB"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=3
+    )
 
     assert res_low["totalActiveWeight"] == pytest.approx(3.0)
     assert res_high_hub["totalActiveWeight"] == pytest.approx(7.0)
@@ -172,7 +190,9 @@ def test_multiple_seeds_max_impact():
         {"source": "S2", "target": "X", "score": 0.9},
         {"source": "X", "target": "Y", "score": 0.8},
     ]
-    res = simulate_impact(nodes, links, ["S1", "S2", "S1"], gamma=0.7, min_impact=0.1, max_hops=3)
+    res = simulate_impact(
+        nodes, links, ["S1", "S2", "S1"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=3
+    )
 
     assert res["seeds"] == ["S1", "S2"]
     by_node = res["impactedByNode"]
@@ -191,7 +211,9 @@ def test_duplicate_node_ids_keep_first():
         {"id": "B", "size": 1.0},
     ]
     links = [{"source": "A", "target": "B", "score": 0.8}]
-    res = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.1, max_hops=2)
+    res = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=2
+    )
 
     assert res["impactedByNode"]["A"]["weight"] == pytest.approx(2.0)
     assert res["totalActiveWeight"] == pytest.approx(3.0)
@@ -202,6 +224,7 @@ def test_api_impact_success_without_db(client):
         "nodes": [{"id": "TP53", "size": 2.0}, {"id": "MDM2", "size": 1.5}],
         "links": [{"source": "TP53", "target": "MDM2", "score": 0.9}],
         "seeds": ["TP53"],
+        "propagation_mode": "decay",
         "gamma": 0.7,
         "min_impact": 0.15,
         "max_hops": 3,
@@ -374,6 +397,7 @@ def test_api_impact_edge_visit_budget_exceeded(client, monkeypatch):
             {"source": "C", "target": "D", "score": 0.9},
         ],
         "seeds": ["A"],
+        "propagation_mode": "decay",
         "gamma": 0.7,
         "min_impact": 0.1,
         "max_hops": 3,
@@ -391,9 +415,43 @@ def test_weaker_later_hop_path_is_pruned_deterministically():
         {"source": "B", "target": "C", "score": 0.3},
         {"source": "C", "target": "D", "score": 0.95},
     ]
-    res = simulate_impact(nodes, links, ["A"], gamma=0.7, min_impact=0.05, max_hops=4)
+    res = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.05, max_hops=4
+    )
     by_node = res["impactedByNode"]
     assert by_node["C"]["hop"] == 1
     assert [s["node"] for s in by_node["C"]["path"]] == ["A", "C"]
     assert by_node["D"]["hop"] == 2
     assert [s["node"] for s in by_node["D"]["path"]] == ["A", "C", "D"]
+
+
+def test_impact_defaults_binary_hop_one_hop(client):
+    nodes = [{"id": "A"}, {"id": "B"}, {"id": "C"}]
+    links = [
+        {"source": "A", "target": "B", "score": 0.05},
+        {"source": "B", "target": "C", "score": 0.9},
+    ]
+
+    res = simulate_impact(nodes, links, ["A"])
+    assert res["params"] == {
+        "propagation_mode": "binary_hop",
+        "gamma": None,
+        "min_impact": None,
+        "max_hops": 1,
+    }
+    assert set(res["impactedByNode"].keys()) == {"A", "B"}
+    assert res["impactedByNode"]["B"]["impact"] == pytest.approx(1.0)
+
+    with patch.object(routes.pgdb, "get_connection", side_effect=AssertionError("DB should not be called")):
+        resp = client.post("/api/impact", json={"nodes": nodes, "links": links, "seeds": ["A"]})
+    assert resp.status_code == 200
+    body = json.loads(resp.data)
+    assert body["params"]["propagation_mode"] == "binary_hop"
+    assert body["params"]["max_hops"] == 1
+    assert set(body["impactedByNode"].keys()) == {"A", "B"}
+
+    # Explicit 'decay' mode remains selectable
+    decay_res = simulate_impact(nodes, links, ["A"], propagation_mode="decay")
+    assert decay_res["params"]["propagation_mode"] == "decay"
+    assert decay_res["params"]["max_hops"] == 1
+    assert set(decay_res["impactedByNode"].keys()) == {"A"}

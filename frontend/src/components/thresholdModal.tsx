@@ -2,6 +2,7 @@ import React from 'react';
 import "../styles/FileDetails.css";
 import "../styles/ThresholdModal.css";
 import { threshMap } from '../@types/global';
+import { safeGet } from '../common/safeObject';
 
 interface ThresholdsModalProps {
   isOpen: boolean;
@@ -10,20 +11,47 @@ interface ThresholdsModalProps {
   length: number;
   headers: Array<String>;
   defaultValues: threshMap;
+  initialThresholds?: { [key: string]: threshMap };
 }
 
-const ThresholdsModal: React.FC<ThresholdsModalProps> = ({ isOpen, onClose, onConfirm, length , headers, defaultValues}) => {
-  const [thresholds, setThresholds] = React.useState<Array<Array<number>>>(
-    Array.from({ length }, () => [defaultValues.pos, defaultValues.neg])
+function buildInitialRows(
+  headers: Array<String>,
+  defaultValues: threshMap,
+  initialThresholds?: { [key: string]: threshMap }
+): Array<Array<number>> {
+  return headers.map((header) => {
+    const existing = safeGet(initialThresholds, String(header));
+    if (
+      existing &&
+      Number.isFinite(existing.pos) &&
+      Number.isFinite(existing.neg)
+    ) {
+      return [existing.pos, existing.neg];
+    }
+    return [defaultValues.pos, defaultValues.neg];
+  });
+}
+
+const ThresholdsModal: React.FC<ThresholdsModalProps> = ({
+  isOpen,
+  onClose,
+  onConfirm,
+  length,
+  headers,
+  defaultValues,
+  initialThresholds,
+}) => {
+  const [thresholds, setThresholds] = React.useState<Array<Array<number>>>(() =>
+    headers.length > 0
+      ? buildInitialRows(headers, defaultValues, initialThresholds)
+      : Array.from({ length }, () => [defaultValues.pos, defaultValues.neg])
   );
   const [validationError, setValidationError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setThresholds(
-      Array.from({ length: headers.length }, () => [defaultValues.pos, defaultValues.neg])
-    );
+    setThresholds(buildInitialRows(headers, defaultValues, initialThresholds));
     setValidationError(null);
-  }, [isOpen, headers, defaultValues.pos, defaultValues.neg]);
+  }, [isOpen, headers, defaultValues.pos, defaultValues.neg, initialThresholds]);
 
   const modalStyle: React.CSSProperties = {
     display: isOpen ? 'block' : 'none',

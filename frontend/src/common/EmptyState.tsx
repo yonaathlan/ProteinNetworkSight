@@ -21,4 +21,6 @@ export const emptyState: GlobalState = {
   normalization: {},
   normalizationParams: {},
   zeroVarianceVectors: [],
+  impactResult: null,
+  optimizerResult: null,
 };

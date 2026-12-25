@@ -75,6 +75,10 @@ jest.mock("little-state-machine", () => {
             setState((prev: any) => ({ ...prev, thresholds: payload.thresholds })),
           updateTooManyModal: (payload: { tooManyModal: any }) =>
             setState((prev: any) => ({ ...prev, tooManyModal: payload.tooManyModal })),
+          updateImpactResult: (payload: { impactResult: any }) =>
+            setState((prev: any) => ({ ...prev, impactResult: payload.impactResult })),
+          updateOptimizerResult: (payload: { optimizerResult: any }) =>
+            setState((prev: any) => ({ ...prev, optimizerResult: payload.optimizerResult })),
         }),
         []
       );

@@ -56,6 +56,20 @@ export function formatCsvCell(value: unknown): string {
 }
 
 /**
+ * Neutralizes spreadsheet formula-injection triggers (=, +, -, @, \t, \r)
+ * on string cells while preserving finite numbers and converting non-finite
+ * numbers (NaN, Infinity, -Infinity) to "".
+ */
+export function sanitizeSpreadsheetCell(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : "";
+  }
+  const str = String(value);
+  return /^[=+\-@\t\r]/.test(str) ? "'" + str : str;
+}
+
+/**
  * Sanitizes a string for safe download filenames.
  */
 export function sanitizeFilename(name: string): string {

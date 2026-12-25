@@ -8,6 +8,8 @@ import {
 } from "../@types/global";
 import {ColumnState} from "ag-grid-community";
 import { ISuggestionsJson, OptionType } from "../@types/json";
+import { ImpactResponse } from "../@types/impact";
+import { OptimizerResponse } from "../@types/optimizer";
 
 
 
@@ -204,6 +206,26 @@ export function updateTooManyModal(
   payload: { tooManyModal: {[x: string]: number;} }
 ): GlobalState {
   console.log(payload);
+  return {
+    ...state,
+    ...payload,
+  };
+}
+
+export function updateImpactResult(
+  state: GlobalState,
+  payload: { impactResult: ImpactResponse | null }
+): GlobalState {
+  return {
+    ...state,
+    ...payload,
+  };
+}
+
+export function updateOptimizerResult(
+  state: GlobalState,
+  payload: { optimizerResult: OptimizerResponse | null }
+): GlobalState {
   return {
     ...state,
     ...payload,

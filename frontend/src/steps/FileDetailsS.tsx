@@ -24,6 +24,7 @@ import {
 import { defaultThresholds, MAX_LINES_PER_FILE } from "../Constants";
 import { deduplicateByIdColumn } from "../common/ingestion";
 import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
+import { isG0Header, tail_proteins } from "../common/elbowThreshold";
 import {
   computeNormalizationParamsFromColumn,
   getDefaultThresholdsForMethod,
@@ -102,6 +103,8 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
   const [globalNorm, setGlobalNorm] = useState<NormalizationMethod>("none");
   const [vectorError, setVectorError] = useState<string | null>(null);
   const [thresholdError, setThresholdError] = useState<string | null>(null);
+  const [isComputingAutoThreshold, setIsComputingAutoThreshold] =
+    useState<boolean>(false);
 
   const {
     register,
@@ -160,6 +163,89 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
     closeModal();
     setThreholdsNotInUse(true);
     return resultObject;
+  };
+
+  const handleAutoElbowThresholds = async () => {
+    setVectorError(null);
+    setThresholdError(null);
+    if (selectedVectors.length === 0) {
+      setVectorError("Please select at least one vector column.");
+      return;
+    }
+
+    setIsComputingAutoThreshold(true);
+    try {
+      const rawProteins = (await get("json")) as any[][] | undefined;
+      const headers = state.headers;
+      const chosenIdHeader = watch("idHeader") || initialIdHeader;
+      const idIndex = headers.indexOf(chosenIdHeader);
+      const validRows =
+        Array.isArray(rawProteins) && idIndex !== -1
+          ? deduplicateByIdColumn(rawProteins, idIndex).validRows
+          : null;
+
+      const nextThresholds: { [key: string]: threshMap } = Object.create(null);
+      let computedCount = 0;
+
+      for (const header of selectedVectors) {
+        if (!isSafeKey(header)) continue;
+        const colIdx = headers.indexOf(header);
+        if (validRows && colIdx !== -1) {
+          const method: NormalizationMethod =
+            safeGet(vectorNorms, header) ?? "none";
+          const params = computeNormalizationParamsFromColumn(
+            validRows,
+            colIdx,
+            method
+          );
+          const normValues = new Float64Array(validRows.length);
+          for (let i = 0; i < validRows.length; i++) {
+            normValues[i] = normalizeScalar(
+              parseNumericCell(validRows[i]?.[colIdx]),
+              params
+            );
+          }
+          const { thresholds } = tail_proteins(
+            normValues,
+            isG0Header(header)
+          );
+          safeSet(nextThresholds, header, thresholds);
+          computedCount++;
+          continue;
+        }
+
+        const cachedColumn = await get(header + "_data");
+        if (
+          Array.isArray(cachedColumn) ||
+          (ArrayBuffer.isView(cachedColumn) && "length" in cachedColumn)
+        ) {
+          const { thresholds } = tail_proteins(
+            cachedColumn as ArrayLike<number>,
+            isG0Header(header)
+          );
+          safeSet(nextThresholds, header, thresholds);
+          computedCount++;
+        }
+      }
+
+      if (computedCount === 0) {
+        setThresholdError(
+          "Unable to compute auto-elbow thresholds: uploaded vector data is unavailable."
+        );
+        return;
+      }
+
+      actions.updateThresholds({ thresholds: nextThresholds });
+      setThreholdsNotInUse(true);
+    } catch (err) {
+      setThresholdError(
+        err instanceof Error
+          ? err.message
+          : "Failed to compute auto-elbow thresholds."
+      );
+    } finally {
+      setIsComputingAutoThreshold(false);
+    }
   };
 
   const toggleVector = (header: string) => {
@@ -695,6 +781,16 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
           <div className="button-container">
             <button
               type="button"
+              className="btn btn--outline btn--medium"
+              disabled={isComputingAutoThreshold}
+              onClick={() => handleAutoElbowThresholds()}
+            >
+              {isComputingAutoThreshold
+                ? "Computing..."
+                : "Auto-Threshold (Elbow)"}
+            </button>
+            <button
+              type="button"
               className="btn btn--primary btn--medium"
               onClick={() => openModal()}
             >
@@ -705,7 +801,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
         {thresholdError && <p className="detail-error">{thresholdError}</p>}
         {threholdsNotInUse && (
           <div className="Notice">
-            <p>* Manual Thresholds are used</p>
+            <p>* Per-vector thresholds are active (Auto-Elbow / Manual)</p>
           </div>
         )}
       </div>
@@ -752,6 +848,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
             pos: Number(watch("positiveThreshold")),
             neg: Number(watch("negativeThreshold")),
           }}
+          initialThresholds={state.thresholds}
         />
       )}
     </form>

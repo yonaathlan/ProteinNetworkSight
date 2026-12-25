@@ -421,6 +421,9 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       impactResult,
       impactLoading,
       impactError,
+      blockedSeeds = [],
+      onAddBlockedSeed,
+      onRemoveBlockedSeed,
       onSimulateImpact,
       onClearImpact,
       optimizerResult,
@@ -1390,6 +1393,9 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
                 impactResult={impactResult}
                 impactLoading={impactLoading}
                 impactError={impactError}
+                blockedSeeds={blockedSeeds}
+                onAddBlockedSeed={onAddBlockedSeed}
+                onRemoveBlockedSeed={onRemoveBlockedSeed}
                 onSimulateImpact={onSimulateImpact}
                 onClearImpact={onClearImpact}
                 optimizerResult={optimizerResult}

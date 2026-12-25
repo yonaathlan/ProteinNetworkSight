@@ -10,8 +10,8 @@ from src.graph_data import _parse_finite_float
 
 DEFAULT_GAMMA: float = 0.7
 DEFAULT_MIN_IMPACT: float = 0.15
-DEFAULT_MAX_HOPS: int = 3
-DEFAULT_PROPAGATION_MODE: str = "decay"
+DEFAULT_MAX_HOPS: int = 1
+DEFAULT_PROPAGATION_MODE: str = "binary_hop"
 VALID_PROPAGATION_MODES: tuple[str, ...] = ("decay", "binary_hop")
 MAX_NODES_PER_IMPACT_REQUEST: int = 100000
 MAX_LINKS_PER_IMPACT_REQUEST: int = 1000000

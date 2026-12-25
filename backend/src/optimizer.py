@@ -14,12 +14,13 @@ from src.impact_engine import (
     validate_propagation_mode,
 )
 
-DEFAULT_MAX_TARGETS: int = 3
-MAX_TARGETS_LIMIT: int = 20
+DEFAULT_MAX_TARGETS: int = 500
+MAX_TARGETS_LIMIT: int = 500
 EXACT_COMBINATION_LIMIT: int = 2000
 EXACT_BNB_CANDIDATE_LIMIT: int = 25
 EXACT_BNB_MAX_K: int = 4
 EXACT_BNB_MAX_EVALS: int = 3000
+MAX_QUADRATIC_ORDERING_TARGETS: int = 25
 MAX_TOTAL_OPTIMIZER_EVALS: int = 10_000
 GAIN_EPSILON: float = 1e-12
 _ROUNDING_SLACK_PER_SLOT: float = 1e-6
@@ -308,14 +309,18 @@ def _solve_mode(
     total_active_weight = sum(node_weights.values())
     n_candidates = len(sorted_candidates)
     eff_k = min(k, n_candidates - k)
-    within_comb_limit = EXACT_COMBINATION_LIMIT >= 1 and (
-        eff_k == 0
-        or (eff_k == 1 and n_candidates <= EXACT_COMBINATION_LIMIT)
-        or (
-            eff_k >= 2
-            and n_candidates <= EXACT_COMBINATION_LIMIT
-            and n_candidates * (n_candidates - 1) // 2 <= EXACT_COMBINATION_LIMIT
-            and math.comb(n_candidates, k) <= EXACT_COMBINATION_LIMIT
+    within_comb_limit = (
+        EXACT_COMBINATION_LIMIT >= 1
+        and (n_candidates <= 10 or k <= EXACT_BNB_MAX_K)
+        and (
+            eff_k == 0
+            or (eff_k == 1 and n_candidates <= EXACT_COMBINATION_LIMIT)
+            or (
+                eff_k >= 2
+                and n_candidates <= EXACT_COMBINATION_LIMIT
+                and n_candidates * (n_candidates - 1) // 2 <= EXACT_COMBINATION_LIMIT
+                and math.comb(n_candidates, k) <= EXACT_COMBINATION_LIMIT
+            )
         )
     )
     use_bnb = (
@@ -334,9 +339,11 @@ def _solve_mode(
             total_active_weight,
             eval_set,
         )
+        from_celf = False
     else:
         best_set = _run_celf(sorted_candidates, k, solo_weight, eval_set)
         solver = "celf_greedy"
+        from_celf = True
 
     if not best_set:
         return {
@@ -350,34 +357,53 @@ def _solve_mode(
         }
 
     # Order selected targets sequentially by marginal collapse contribution %.
-    remaining = sorted(best_set)
     ordered_targets: list[str] = []
     prev_collapse = 0.0
     target_entries: list[dict] = []
 
-    while remaining:
-        best_t = min(
-            remaining,
-            key=lambda t: (
-                -round(eval_set(ordered_targets + [t])[1] - prev_collapse, 12),
-                t,
-            ),
-        )
-        ordered_targets.append(best_t)
-        remaining.remove(best_t)
+    def append_target(tid: str) -> None:
+        nonlocal prev_collapse
+        ordered_targets.append(tid)
         prefix_collapse = eval_set(ordered_targets)[1]
         marginal = round(max(0.0, prefix_collapse - prev_collapse), 6)
         prev_collapse = prefix_collapse
         target_entries.append(
             {
-                "id": best_t,
-                "weight": round(node_weights[best_t], 6),
-                "drugCount": len(node_drugs[best_t]),
-                "drugIds": list(node_drugs[best_t]),
-                "soloCollapseScore": round(solo_collapse[best_t], 6),
+                "id": tid,
+                "weight": round(node_weights[tid], 6),
+                "drugCount": len(node_drugs[tid]),
+                "drugIds": list(node_drugs[tid]),
+                "soloCollapseScore": round(solo_collapse[tid], 6),
                 "marginalCollapsePct": marginal,
             }
         )
+
+    quadratic_cost = len(best_set) * (len(best_set) + 1) // 2
+    if (
+        len(best_set) <= MAX_QUADRATIC_ORDERING_TARGETS
+        and eval_budget["evals"] + quadratic_cost <= MAX_TOTAL_OPTIMIZER_EVALS
+    ):
+        remaining = sorted(best_set)
+        while remaining:
+            best_t = min(
+                remaining,
+                key=lambda t: (
+                    -round(eval_set(ordered_targets + [t])[1] - prev_collapse, 12),
+                    t,
+                ),
+            )
+            remaining.remove(best_t)
+            append_target(best_t)
+    else:
+        # Branch on where best_set originated (truncated BnB returns sorted IDs
+        # even when emitting solver='celf_greedy').
+        candidate_order = (
+            list(best_set)
+            if from_celf
+            else sorted(best_set, key=lambda t: (-round(solo_collapse[t], 12), t))
+        )
+        for tid in candidate_order:
+            append_target(tid)
 
     final_weight, final_collapse, final_count = eval_set(ordered_targets)
     return {

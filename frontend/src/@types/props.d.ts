@@ -62,6 +62,9 @@ export interface IPanelProps {
   impactResult?: ImpactResponse | null;
   impactLoading?: boolean;
   impactError?: string | null;
+  blockedSeeds?: string[];
+  onAddBlockedSeed?: (nodeId: string) => void;
+  onRemoveBlockedSeed?: (nodeId: string) => void;
   onSimulateImpact?: (seedId: string | string[]) => void;
   onClearImpact?: () => void;
   optimizerResult?: OptimizerResponse | null;
@@ -78,6 +81,9 @@ export interface IGraphProps {
   impactResult?: ImpactResponse | null;
   impactLoading?: boolean;
   impactError?: string | null;
+  blockedSeeds?: string[];
+  onAddBlockedSeed?: (nodeId: string) => void;
+  onRemoveBlockedSeed?: (nodeId: string) => void;
   onSimulateImpact?: (seedId: string | string[]) => void;
   onClearImpact?: () => void;
   optimizerResult?: OptimizerResponse | null;

@@ -9,19 +9,157 @@ import { write, utils } from "xlsx";
 import { INamesStringMap } from "../@types/global";
 
 import { getMod } from "../common/Helpers";
-import { hasOwn, isSafeKey, safeGet, safeSet, sanitizeFilename } from "../common/safeObject";
+import { formatPropagationPath } from "../common/impact";
+import {
+    hasOwn,
+    isSafeKey,
+    safeGet,
+    safeSet,
+    sanitizeFilename,
+    sanitizeSpreadsheetCell,
+} from "../common/safeObject";
+import { ImpactResponse } from "../@types/impact";
+import { OptimizerModeResult, OptimizerResponse } from "../@types/optimizer";
 import { NO_STRING_ID, SAVED_NAMES_COLUMN_TITLE, SAVED_NUMERIC_COLUMN_PREFIX_TITLE, SAVED_ORGANISM_TITLE, SAVED_STRING_ID_TITLE, SAVED_STRING_NAME_TITLE, SAVED_STRING_SCORE_THRESHOLD_TITLE } from "../Constants";
 
+function sanitizeRow(row: unknown[]): unknown[] {
+    return row.map(sanitizeSpreadsheetCell);
+}
+
 /**
- * Neutralizes spreadsheet formula-injection triggers (=, +, -, @, \t, \r)
- * on string cells while preserving numeric cells as numbers.
+ * Builds sanitized Excel sheet rows for a perturbation cascade impact simulation.
  */
-function sanitizeSpreadsheetCell(value: unknown): unknown {
-    if (typeof value === "number" || value === null || value === undefined) {
-        return value;
+export function buildImpactSheetRows(impactResult: ImpactResponse): unknown[][] {
+    const rows: unknown[][] = [
+        ["Seeds", (impactResult.seeds ?? []).join(", ")],
+        ["Propagation Mode", impactResult.params?.propagation_mode ?? ""],
+        ["Max Hops", impactResult.params?.max_hops ?? ""],
+        ["Gamma", impactResult.params?.gamma ?? ""],
+        ["Min Impact", impactResult.params?.min_impact ?? ""],
+        ["Collapse Score (%)", impactResult.collapseScore],
+        ["Impacted Count", impactResult.impactedCount],
+        ["Impacted Weight", impactResult.impactedWeight],
+        ["Total Active Weight", impactResult.totalActiveWeight],
+        [],
+        ["Node ID", "Hop", "Impact", "Weight", "Propagation Path"],
+    ];
+
+    const nodes = Object.values(impactResult.impactedByNode ?? {}).sort(
+        (a, b) => a.hop - b.hop || b.impact - a.impact || a.id.localeCompare(b.id)
+    );
+    for (const node of nodes) {
+        rows.push([
+            node.id,
+            node.hop,
+            node.impact,
+            node.weight,
+            formatPropagationPath(node.path),
+        ]);
     }
-    const str = String(value);
-    return /^[=+\-@\t\r]/.test(str) ? "'" + str : str;
+
+    return rows.map(sanitizeRow);
+}
+
+/**
+ * Builds sanitized Excel sheet rows for a dual-mode target optimizer result.
+ */
+export function buildOptimizerSheetRows(optimizerResult: OptimizerResponse): unknown[][] {
+    const rows: unknown[][] = [
+        ["Propagation Mode", optimizerResult.params?.propagation_mode ?? ""],
+        ["Max Targets (k)", optimizerResult.params?.max_targets ?? ""],
+        ["Max Hops", optimizerResult.params?.max_hops ?? ""],
+        ["Gamma", optimizerResult.params?.gamma ?? ""],
+        ["Min Impact", optimizerResult.params?.min_impact ?? ""],
+        ["Excluded IDs", (optimizerResult.params?.excluded_ids ?? []).join(", ")],
+        ["Node Count", optimizerResult.nodeCount],
+        ["Druggable Node Count", optimizerResult.druggableNodeCount],
+        ["Total Active Weight", optimizerResult.totalActiveWeight],
+        ["Unconstrained Collapse Score (%)", optimizerResult.unconstrained.collapseScore],
+        ["Unconstrained Target Count", optimizerResult.unconstrained.targetCount],
+        ["Unconstrained Impacted Count", optimizerResult.unconstrained.impactedCount],
+        ["Unconstrained Impacted Weight", optimizerResult.unconstrained.impactedWeight],
+        ["Unconstrained Solver", optimizerResult.unconstrained.solver],
+        [
+            "Druggable-Constrained Collapse Score (%)",
+            optimizerResult.druggableConstrained.collapseScore,
+        ],
+        [
+            "Druggable-Constrained Target Count",
+            optimizerResult.druggableConstrained.targetCount,
+        ],
+        [
+            "Druggable-Constrained Impacted Count",
+            optimizerResult.druggableConstrained.impactedCount,
+        ],
+        [
+            "Druggable-Constrained Impacted Weight",
+            optimizerResult.druggableConstrained.impactedWeight,
+        ],
+        [
+            "Druggable-Constrained Solver",
+            optimizerResult.druggableConstrained.solver,
+        ],
+        [
+            "Druggability Gap Collapse Score Delta (%)",
+            optimizerResult.druggabilityGap.collapseScoreDelta,
+        ],
+        [
+            "Druggability Gap Target Count Delta",
+            optimizerResult.druggabilityGap.targetCountDelta,
+        ],
+        [],
+        [
+            "Mode",
+            "Rank",
+            "Target ID",
+            "Weight",
+            "Solo Collapse (%)",
+            "Marginal Collapse (%)",
+            "Drug Count",
+            "Drug IDs",
+        ],
+    ];
+
+    const modeSections: Array<[string, OptimizerModeResult]> = [
+        ["Unconstrained", optimizerResult.unconstrained],
+        ["Druggable-Constrained", optimizerResult.druggableConstrained],
+    ];
+    for (const [modeLabel, mode] of modeSections) {
+        mode.targets.forEach((target, index) => {
+            rows.push([
+                modeLabel,
+                index + 1,
+                target.id,
+                target.weight,
+                target.soloCollapseScore,
+                target.marginalCollapsePct,
+                target.drugCount,
+                (target.drugIds ?? []).join(", "),
+            ]);
+        });
+    }
+
+    rows.push([]);
+    rows.push([
+        "Dropped Target ID",
+        "Reason",
+        "Drug Count",
+        "Marginal Collapse (%)",
+        "Solo Collapse (%)",
+        "Weight",
+    ]);
+    for (const dropped of optimizerResult.druggabilityGap.droppedKeyTargets) {
+        rows.push([
+            dropped.id,
+            dropped.reason,
+            dropped.drugCount,
+            dropped.marginalCollapsePct,
+            dropped.soloCollapseScore,
+            dropped.weight,
+        ]);
+    }
+
+    return rows.map(sanitizeRow);
 }
 
 function formatThresholdCell(value: unknown): string {
@@ -148,7 +286,20 @@ const SaveData = forwardRef((props, ref) => {
 
                 const worksheet3 = utils.aoa_to_sheet(metaDataContent);
                 utils.book_append_sheet(workbook, worksheet3, "Sheet3");
-            
+
+                if (state.impactResult) {
+                    const impactSheet = utils.aoa_to_sheet(
+                        buildImpactSheetRows(state.impactResult)
+                    );
+                    utils.book_append_sheet(workbook, impactSheet, "Impact");
+                }
+                if (state.optimizerResult) {
+                    const optimizerSheet = utils.aoa_to_sheet(
+                        buildOptimizerSheetRows(state.optimizerResult)
+                    );
+                    utils.book_append_sheet(workbook, optimizerSheet, "Optimizer");
+                }
+
                 // Create a Blob from the workbook
                 const file = write(workbook, { bookType: "xlsx", type: "array" });
                 const blob = new Blob([file], { type: "application/octet-stream" });

@@ -1,6 +1,8 @@
 import { IVectorsValues } from './global.d';
 import "little-state-machine";
 import { ISuggestionsJson, OptionType } from "./json";
+import { ImpactResponse } from "./impact";
+import { OptimizerResponse } from "./optimizer";
 
 declare module 'cytoscape' {
   interface Core {
@@ -53,6 +55,8 @@ declare module "little-state-machine" {
     normalization: { [vector: string]: NormalizationMethod };
     normalizationParams: { [vector: string]: NormalizationParams };
     zeroVarianceVectors: string[];
+    impactResult?: ImpactResponse | null;
+    optimizerResult?: OptimizerResponse | null;
   }
 };
 

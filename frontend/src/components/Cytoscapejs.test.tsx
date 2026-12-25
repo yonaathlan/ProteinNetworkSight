@@ -112,6 +112,16 @@ jest.mock("little-state-machine", () => {
               ...prev,
               tooManyModal: payload.tooManyModal,
             })),
+          updateImpactResult: (payload: { impactResult: any }) =>
+            setState((prev: any) => ({
+              ...prev,
+              impactResult: payload.impactResult,
+            })),
+          updateOptimizerResult: (payload: { optimizerResult: any }) =>
+            setState((prev: any) => ({
+              ...prev,
+              optimizerResult: payload.optimizerResult,
+            })),
         }),
         []
       );
@@ -500,11 +510,28 @@ describe("ResultS isolated cascade loading and error state", () => {
       expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
     });
 
-    // Switch propagation mode to binary_hop and trigger multi-seed simulateImpact
-    fireEvent.change(screen.getByLabelText("Propagation Mode"), {
-      target: { value: "binary_hop" },
-    });
+    // Verify new Sprint 4 defaults on optimizer drawer
+    expect(
+      (screen.getByLabelText("Propagation Mode") as HTMLSelectElement).value
+    ).toBe("binary_hop");
+    expect(
+      (screen.getByLabelText("Max Hops") as HTMLInputElement).value
+    ).toBe("1");
+    expect(
+      (screen.getByLabelText("Max Targets (k)") as HTMLInputElement).value
+    ).toBe("500");
 
+    // Preset buttons k = 3 and Max update maxTargets
+    fireEvent.click(screen.getByRole("button", { name: "k = 3" }));
+    expect(
+      (screen.getByLabelText("Max Targets (k)") as HTMLInputElement).value
+    ).toBe("3");
+    fireEvent.click(screen.getByRole("button", { name: "Max" }));
+    expect(
+      (screen.getByLabelText("Max Targets (k)") as HTMLInputElement).value
+    ).toBe("500");
+
+    // Trigger multi-seed simulateImpact under default binary_hop / max_hops=1
     await act(async () => {
       await capturedGraphProps.onSimulateImpact(["TP53", "MDM2"]);
     });
@@ -512,9 +539,39 @@ describe("ResultS isolated cascade loading and error state", () => {
     expect(mockSimulateImpact).toHaveBeenCalledWith(
       expect.any(Object),
       ["TP53", "MDM2"],
-      expect.objectContaining({ propagation_mode: "binary_hop", max_hops: 3 }),
+      expect.objectContaining({ propagation_mode: "binary_hop", max_hops: 1 }),
       expect.any(Object)
     );
+    expect(capturedGraphProps.blockedSeeds).toEqual(["TP53", "MDM2"]);
+
+    // Cumulative manual blocking: add CDK2, then remove TP53, then remove last seed
+    await act(async () => {
+      await capturedGraphProps.onAddBlockedSeed("CDK2");
+    });
+    expect(capturedGraphProps.blockedSeeds).toEqual(["TP53", "MDM2", "CDK2"]);
+    expect(mockSimulateImpact).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      ["TP53", "MDM2", "CDK2"],
+      expect.objectContaining({ propagation_mode: "binary_hop", max_hops: 1 }),
+      expect.any(Object)
+    );
+
+    await act(async () => {
+      await capturedGraphProps.onRemoveBlockedSeed("TP53");
+    });
+    expect(capturedGraphProps.blockedSeeds).toEqual(["MDM2", "CDK2"]);
+    expect(mockSimulateImpact).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      ["MDM2", "CDK2"],
+      expect.objectContaining({ propagation_mode: "binary_hop", max_hops: 1 }),
+      expect.any(Object)
+    );
+
+    await act(async () => {
+      await capturedGraphProps.onClearImpact();
+    });
+    expect(capturedGraphProps.blockedSeeds).toEqual([]);
+    expect(capturedGraphProps.impactResult).toBeNull();
 
     // Trigger pending optimizer request -> stays mounted without LoadingComponent/ErrorScreen
     fireEvent.click(screen.getByText("Run Optimizer"));
