@@ -6,6 +6,7 @@ services:
     build:
       context: ./frontend 
       dockerfile: Dockerfile 
+      target: prod
     ports:
       - 3654:3000
     environment:

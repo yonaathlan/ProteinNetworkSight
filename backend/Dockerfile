@@ -4,12 +4,12 @@ FROM python:3.11-slim-bookworm
 
 WORKDIR /python-docker
 RUN apt-get update \
-    && apt-get -y install libpq-dev gcc
-    # && pip install psycopg2
-    
+    && apt-get install -y --no-install-recommends libpq-dev gcc \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt requirements.txt
-RUN pip3 install -r requirements.txt --no-cache
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip3 install -r requirements.txt
 
 COPY . .
 EXPOSE 5000

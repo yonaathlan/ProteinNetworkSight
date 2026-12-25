@@ -1,3 +1,12 @@
 node_modules
 npm-debug.log
 Dockerfile
+build/
+.git/
+.env*
+coverage/
+.eslintcache
+*.log
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,12 @@
+__pycache__/
+**/__pycache__/
+*.py[cod]
+**/*.py[cod]
+.venv/
+venv/
+.git/
+.pytest_cache/
+.vscode/
+.idea/
+Dockerfile
+*.log

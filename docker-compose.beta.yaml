@@ -1,5 +1,3 @@
-version: '4.1.0'
-
 services:
   medmolnet-front:
     image: medmolnet-frontend
@@ -7,6 +5,7 @@ services:
     build:
       context: ./frontend  # Corrected to use context
       dockerfile: Dockerfile  # Corrected to use dockerfile key
+      target: dev
     volumes:
       - ./frontend/src:/usr/src/app/src  # Sync local frontend code
     ports:
@@ -42,6 +41,9 @@ services:
     image: nginx
     container_name: nginx
     restart: unless-stopped
+    depends_on:
+      - medmolnet-front
+      - medmolnet-back
     ports:
         - 80:80
     volumes:
