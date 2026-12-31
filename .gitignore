@@ -19,3 +19,10 @@ dist/
 htmlcov/
 .tox/
 docs/_build/
+/.vscode
+
+
+/.vscode
+*.code-workspace
+*.local.*
+artifacts/
