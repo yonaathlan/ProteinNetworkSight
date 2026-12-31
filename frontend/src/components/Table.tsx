@@ -78,6 +78,18 @@ const baseSuffixColumns: ColumnConfig[] = [
     explanation:
       "Signed final score: average of weighted node degree and signed node value (or signed sum in superpose, allowing +/- cancellation).",
   },
+  {
+    field: "Signed Sum",
+    value: (node: ICustomNode) => {
+      const { signedSum } = computeNodeScores(node);
+      return signedSum !== null && Number.isFinite(signedSum)
+        ? signedSum
+        : null;
+    },
+    type: "number",
+    explanation:
+      "Raw net vector sum across selected vectors without taking absolute values or adding weighted node degree (equals node value for single-vector nodes).",
+  },
 ];
 
 type DynamicRow = Record<string, string | number | null>;

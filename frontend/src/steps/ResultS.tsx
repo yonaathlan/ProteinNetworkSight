@@ -65,6 +65,18 @@ function deriveBlockedSeeds(
   return union;
 }
 
+function resolveMaxTargets(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return MAX_NODES_PER_GRAPH;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    return MAX_NODES_PER_GRAPH;
+  }
+  return Math.min(MAX_NODES_PER_GRAPH, parsed);
+}
+
 const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const { state, actions } = useStateMachine({
     updateIsLoading,
@@ -175,7 +187,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const [excludedIds, setExcludedIds] = useState<string[]>([]);
   const [propagationMode, setPropagationMode] =
     useState<PropagationMode>("binary_hop");
-  const [maxTargets, setMaxTargets] = useState<number>(MAX_NODES_PER_GRAPH);
+  const [maxTargetsInput, setMaxTargetsInput] = useState<string>(
+    String(MAX_NODES_PER_GRAPH)
+  );
   const [maxHops, setMaxHops] = useState<number>(1);
 
   const optimizerAbortRef = useRef<AbortController | null>(null);
@@ -187,8 +201,8 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   graphDataRef.current = graphData;
   const propagationModeRef = useRef<PropagationMode>(propagationMode);
   propagationModeRef.current = propagationMode;
-  const maxTargetsRef = useRef<number>(maxTargets);
-  maxTargetsRef.current = maxTargets;
+  const maxTargetsInputRef = useRef<string>(maxTargetsInput);
+  maxTargetsInputRef.current = maxTargetsInput;
   const maxHopsRef = useRef<number>(maxHops);
   maxHopsRef.current = maxHops;
 
@@ -435,8 +449,19 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     });
   };
 
+  const commitMaxTargetsInput = useCallback((): number => {
+    const resolved = resolveMaxTargets(maxTargetsInputRef.current);
+    const nextInput = String(resolved);
+    if (maxTargetsInputRef.current !== nextInput) {
+      maxTargetsInputRef.current = nextInput;
+      setMaxTargetsInput(nextInput);
+    }
+    return resolved;
+  }, []);
+
   const handleRunOptimizer = useCallback(
     async (overrideExcludedIds?: string[]) => {
+      const resolvedMaxTargets = commitMaxTargetsInput();
       if (optimizerAbortRef.current) {
         optimizerAbortRef.current.abort();
       }
@@ -454,7 +479,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           graphDataRef.current,
           {
             propagation_mode: propagationModeRef.current,
-            max_targets: maxTargetsRef.current,
+            max_targets: resolvedMaxTargets,
             max_hops: maxHopsRef.current,
             excluded_ids: overrideExcludedIds ?? excludedIdsRef.current,
           },
@@ -491,7 +516,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
         }
       }
     },
-    []
+    [commitMaxTargetsInput]
   );
 
   const handleToggleExcludeNode = useCallback(
@@ -911,31 +936,17 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                   aria-label="Max Targets (k)"
                   min={1}
                   max={MAX_NODES_PER_GRAPH}
-                  value={maxTargets}
+                  value={maxTargetsInput}
                   onChange={(e) => {
-                    const parsed = Number(e.target.value);
-                    if (Number.isInteger(parsed)) {
-                      setMaxTargets(
-                        Math.max(1, Math.min(MAX_NODES_PER_GRAPH, parsed))
-                      );
-                    }
+                    const nextValue = e.target.value;
+                    maxTargetsInputRef.current = nextValue;
+                    setMaxTargetsInput(nextValue);
+                  }}
+                  onBlur={() => {
+                    commitMaxTargetsInput();
                   }}
                 />
               </label>
-              <button
-                type="button"
-                className="optimizer-preset-btn"
-                onClick={() => setMaxTargets(3)}
-              >
-                k = 3
-              </button>
-              <button
-                type="button"
-                className="optimizer-preset-btn"
-                onClick={() => setMaxTargets(MAX_NODES_PER_GRAPH)}
-              >
-                Max
-              </button>
               <label className="optimizer-control">
                 Hops:
                 <input
@@ -1150,6 +1161,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                 clickedVector={activeKey}
                 selectedVectors={selectedVectors}
                 unanimousLayoutEnabled={unanimousLayout}
+                lambdaMode={lambdaMode}
                 alertLoading={() => {}}
                 impactResult={impactResult}
                 impactLoading={impactLoading}

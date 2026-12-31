@@ -310,24 +310,33 @@ def test_clean_data_lambda_mode_and_backward_compatibility():
 
 
 def test_clean_superposed_data_lambda_mode():
-    names = ["P_MIX", "P_ALL_INACTIVE"]
-    ids = [101, 102]
-    strs = ["S1", "S2"]
+    names = ["P_MIX", "P_ALL_INACTIVE", "P_CANCEL", "P_NET_NEG"]
+    ids = [101, 102, 103, 104]
+    strs = ["S1", "S2", "S3", "S4"]
     vectors = {
         "V1": {
-            "values_map": {"P_MIX": 0.6, "P_ALL_INACTIVE": 0.5},
+            "values_map": {
+                "P_MIX": 0.6,
+                "P_ALL_INACTIVE": 0.5,
+                "P_CANCEL": 0.5,
+                "P_NET_NEG": 0.4,
+            },
             "thresh_pos": 0.1,
             "thresh_neg": -0.1,
             "lambda": 2.0,
         },
         "V2": {
-            "values_map": {"P_MIX": -0.5, "P_ALL_INACTIVE": -0.4},
+            "values_map": {
+                "P_MIX": -0.5,
+                "P_ALL_INACTIVE": -0.4,
+                "P_CANCEL": -1.0,
+                "P_NET_NEG": -1.3,
+            },
             "thresh_pos": 0.1,
             "thresh_neg": -0.1,
             "lambda": 1.0,
         },
     }
-    # Override V1 lambda for P_ALL_INACTIVE test by testing negative lambda on V1 too
     vectors_inactive = {
         "V1": {**vectors["V1"], "lambda": -1.0},
         "V2": vectors["V2"],
@@ -356,6 +365,114 @@ def test_clean_superposed_data_lambda_mode():
     assert n_inact.isActive is False
     assert n_inact.activeLambdaVectors == []
     assert n_inact.color == "#9ca3af"
+
+    # Opposing vectors cancelling out to signedSum <= 0 become inactive overall
+    # even when one constituent vector is positive/active.
+    cancel_vectors = {
+        "V1": {
+            "values_map": {"P_CANCEL": 0.5, "P_NET_NEG": 0.4},
+            "thresh_pos": 0.1,
+            "thresh_neg": -0.1,
+            "lambda": 1.0,
+        },
+        "V2": {
+            "values_map": {"P_CANCEL": -0.5, "P_NET_NEG": -0.9},
+            "thresh_pos": 0.1,
+            "thresh_neg": -0.1,
+            "lambda": 1.0,
+        },
+    }
+    _, nodes_cancelled = clean_superposed_data(
+        ["P_CANCEL", "P_NET_NEG"],
+        [103, 104],
+        ["S3", "S4"],
+        ["V1", "V2"],
+        cancel_vectors,
+        lambda_mode=True,
+    )
+    n_cancel = nodes_cancelled[103][0]
+    assert n_cancel.signedSum == pytest.approx(0.0)
+    assert n_cancel.activeLambdaVectors == ["V1"]
+    assert n_cancel.isActive is False
+    assert n_cancel.color == "#9ca3af"
+
+    n_net_neg = nodes_cancelled[104][0]
+    assert n_net_neg.signedSum == pytest.approx(-0.5)
+    assert n_net_neg.activeLambdaVectors == ["V1"]
+    assert n_net_neg.isActive is False
+    assert n_net_neg.color == "#9ca3af"
+
+
+def test_superposed_cancelled_node_excluded_from_blocking_and_optimizer_but_kept_in_denominator():
+    from src.impact_engine import simulate_impact
+    from src.optimizer import optimize_targets
+
+    vectors = {
+        "V1": {
+            "values_map": {"P_ACT": 0.8, "P_CANCEL": 0.5},
+            "thresh_pos": 0.1,
+            "thresh_neg": -0.1,
+            "lambda": 1.0,
+        },
+        "V2": {
+            "values_map": {"P_ACT": 0.2, "P_CANCEL": -0.5},
+            "thresh_pos": 0.1,
+            "thresh_neg": -0.1,
+            "lambda": 1.0,
+        },
+    }
+    _, ids_to_nodes = clean_superposed_data(
+        ["P_ACT", "P_CANCEL"],
+        [101, 102],
+        ["S1", "S2"],
+        ["V1", "V2"],
+        vectors,
+        lambda_mode=True,
+    )
+    n_act = ids_to_nodes[101][0]
+    n_cancel = ids_to_nodes[102][0]
+    assert n_act.isActive is True
+    assert n_cancel.isActive is False
+
+    node_dicts = [
+        {
+            "id": n_act.id,
+            "size": n_act.size,
+            "overlapCount": n_act.overlapCount,
+            "isActive": n_act.isActive,
+            "drug": [1],
+        },
+        {
+            "id": n_cancel.id,
+            "size": n_cancel.size,
+            "overlapCount": n_cancel.overlapCount,
+            "isActive": n_cancel.isActive,
+            "drug": [2],
+        },
+    ]
+    links = [{"source": "P_ACT", "target": "P_CANCEL", "score": 0.9}]
+
+    # Inactive cancelled node cannot be selected as a blocking seed
+    with pytest.raises(ValueError, match="Inactive node 'P_CANCEL'"):
+        simulate_impact(node_dicts, links, ["P_CANCEL"])
+
+    # Blocking P_ACT includes P_CANCEL's weight in the %w denominator
+    # P_ACT weight = 0.8 * 2 = 1.6; P_CANCEL weight = 0.5 * 2 = 1.0; total = 2.6
+    impact_res = simulate_impact(node_dicts, links, ["P_ACT"], propagation_mode="binary_hop", max_hops=1)
+    assert impact_res["totalActiveWeight"] == pytest.approx(2.6)
+    assert impact_res["impactedWeight"] == pytest.approx(2.6)
+    assert impact_res["collapseScore"] == pytest.approx(100.0)
+    assert impact_res["activeBlockedCount"] == 1
+    assert impact_res["totalActiveCount"] == 1
+
+    # Optimizer excludes P_CANCEL from candidates even though it has a drug,
+    # while retaining its weight in totalActiveWeight denominator.
+    opt_res = optimize_targets({"nodes": node_dicts, "links": links, "max_targets": 2})
+    assert opt_res["activeNodeCount"] == 1
+    assert opt_res["inactiveNodeCount"] == 1
+    assert opt_res["totalActiveWeight"] == pytest.approx(2.6)
+    assert opt_res["unconstrained"]["targetIds"] == ["P_ACT"]
+    assert opt_res["druggableConstrained"]["targetIds"] == ["P_ACT"]
 
 
 def test_lambda_validation_errors_in_functions_and_routes():

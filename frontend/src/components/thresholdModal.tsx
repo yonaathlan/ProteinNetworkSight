@@ -172,31 +172,19 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({
   return (
     <div style={modalStyle}>
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', minHeight: 0 }}>
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            alignItems: 'center',
-            marginBottom: '10px',
-            paddingBottom: '8px',
-            borderBottom: '1px solid #e5e7eb',
-            flexShrink: 0,
-          }}
-        >
+        <div className="threshold-bulk-bar">
           <input
             aria-label="Bulk Positive Threshold"
             type="number"
             step="any"
             min={0}
-            className="text-input"
-            style={{ width: '110px', marginTop: 0 }}
+            className="text-input threshold-bulk-input"
             value={bulkPos}
             onChange={(e) => setBulkPos(e.target.value)}
           />
           <button
             type="button"
-            className="btn btn--outline btn--small"
+            className="btn btn--outline threshold-bulk-btn"
             onClick={handleApplyBulkPos}
           >
             Apply Pos to All
@@ -206,14 +194,13 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({
             type="number"
             step="any"
             max={0}
-            className="text-input"
-            style={{ width: '110px', marginTop: 0 }}
+            className="text-input threshold-bulk-input"
             value={bulkNeg}
             onChange={(e) => setBulkNeg(e.target.value)}
           />
           <button
             type="button"
-            className="btn btn--outline btn--small"
+            className="btn btn--outline threshold-bulk-btn"
             onClick={handleApplyBulkNeg}
           >
             Apply Neg to All

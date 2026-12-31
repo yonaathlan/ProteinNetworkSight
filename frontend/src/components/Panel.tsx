@@ -153,6 +153,12 @@ const Panel: FC<IPanelProps> = ({
           <span className="panel-container-span">Final Score:</span>
           {scores.finalScore ?? "N/A"}
         </p>
+        {scores.signedSum !== null && Number.isFinite(scores.signedSum) && (
+          <p className="paragraph-style">
+            <span className="panel-container-span">Signed Sum:</span>
+            {scores.signedSum}
+          </p>
+        )}
         {node?.vectorValues && (
           <div className="paragraph-style">
             <p>

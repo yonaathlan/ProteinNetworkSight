@@ -233,9 +233,10 @@ describe("Panel Cascade Impact Simulation controls and display", () => {
         onClickClose={jest.fn()}
       />
     );
-    // Protein Deviation: (1.2 + 0.8) / 2 = 1.0 ; Final Score: (1.2 + -0.8) / 2 = 0.2
+    // Protein Deviation: (1.2 + 0.8) / 2 = 1.0 ; Final Score: (1.2 + -0.8) / 2 = 0.2 ; Signed Sum: -0.8
     expect(screen.getByText("Protein Deviation Score:").parentElement).toHaveTextContent("1");
     expect(screen.getByText("Final Score:").parentElement).toHaveTextContent("0.2");
+    expect(screen.getByText("Signed Sum:").parentElement).toHaveTextContent("-0.8");
 
     const superposeCancelNode: ICustomNode = {
       ...mockNode,
@@ -256,9 +257,45 @@ describe("Panel Cascade Impact Simulation controls and display", () => {
         onClickClose={jest.fn()}
       />
     );
-    // Protein Deviation: (1.0 + 1.4) / 2 = 1.2 ; Final Score: (1.0 + 0.2) / 2 = 0.6
+    // Protein Deviation: (1.0 + 1.4) / 2 = 1.2 ; Final Score: (1.0 + 0.2) / 2 = 0.6 ; Signed Sum: 0.2
     expect(screen.getByText("Protein Deviation Score:").parentElement).toHaveTextContent("1.2");
     expect(screen.getByText("Final Score:").parentElement).toHaveTextContent("0.6");
+    expect(screen.getByText("Signed Sum:").parentElement).toHaveTextContent("0.2");
+
+    // Exact +/- cancellation: signedSum === 0 while finalScore === linksWeights / 2
+    const exactCancelNode: ICustomNode = {
+      ...mockNode,
+      size: 0.8,
+      linksWeights: 1.4,
+      signedSum: 0,
+      absSum: 1.6,
+      vectorValues: {
+        V1: { value: 0.8, rawValue: 0.8, sign: 1 },
+        V2: { value: -0.8, rawValue: -0.8, sign: -1 },
+      },
+    };
+    rerender(
+      <Panel
+        node={exactCancelNode}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+      />
+    );
+    expect(screen.getByText("Protein Deviation Score:").parentElement).toHaveTextContent("1.5");
+    expect(screen.getByText("Final Score:").parentElement).toHaveTextContent("0.7");
+    expect(screen.getByText("Signed Sum:").parentElement).toHaveTextContent("0");
+
+    // Non-finite signedSum omits Signed Sum row
+    rerender(
+      <Panel
+        node={{ ...mockNode, size: NaN, linksWeights: 1.0 }}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+      />
+    );
+    expect(screen.queryByText("Signed Sum:")).not.toBeInTheDocument();
   });
 
   test("inactive node shows badge, disables Simulate Block / Impact, and Panel renders Active Blocked and overlap seed chips", () => {

@@ -812,7 +812,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
             </p>
             <button
               type="button"
-              className="btn btn--outline btn--small"
+              className="btn btn--outline review-thresholds-btn"
               onClick={() => openModal()}
             >
               Review / Bulk Edit Thresholds

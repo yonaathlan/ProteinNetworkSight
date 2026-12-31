@@ -98,6 +98,22 @@
     text-align: center;
 }
 
+.file-details-form .Notice .review-thresholds-btn{
+    width: auto;
+    min-width: max-content;
+    height: auto;
+    min-height: 38px;
+    padding: 8px 14px;
+    margin: 0;
+    white-space: nowrap;
+    font-size: 14px;
+    line-height: 1.25;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
 .button{
     width: 100%;
     height: 300%;

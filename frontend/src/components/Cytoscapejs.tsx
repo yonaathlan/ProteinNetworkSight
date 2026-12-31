@@ -54,6 +54,8 @@ import { getMod } from "../common/Helpers";
 import {
   buildNodePieAndBorderData,
   computeNodeBaseSizeMap,
+  LAMBDA_ACTIVE_COLOR,
+  LAMBDA_INACTIVE_COLOR,
   NodePieAndBorderData,
   resolveUnanimousPositions,
 } from "../common/superposition";
@@ -306,6 +308,21 @@ export function applyOptimizerClassesToCy(
 const SLICE_DIVIDER_COLOR = "#ffffff";
 const SLICE_DIVIDER_SIZE_PERCENT = 1.5;
 const SLICE_SHADE_TINTS = [0, 0.3, 0.55] as const;
+const LAMBDA_ACTIVE_SLICE_SHADES = ["#111827", "#1f2937", "#374151"] as const;
+
+export function resolveNodeFillColor(
+  isActive: boolean,
+  lambdaMode: boolean,
+  signConsensus: string | undefined,
+  positive: boolean,
+  posColor: string,
+  negColor: string
+): string {
+  if (!isActive) return LAMBDA_INACTIVE_COLOR;
+  if (lambdaMode) return LAMBDA_ACTIVE_COLOR;
+  if (signConsensus === "mixed") return "#f9931f";
+  return positive ? posColor : negColor;
+}
 
 function blendHexColor(hex: string, ratio: number): string {
   if (ratio <= 0) return hex;
@@ -352,9 +369,15 @@ function getSliceContrastStep(index: number, total: number): number {
 export function buildSeparatedPieAndBorderData(
   node: ICustomNode,
   posColor: string,
-  negColor: string
+  negColor: string,
+  lambdaMode = false
 ): NodePieAndBorderData {
-  const basePie = buildNodePieAndBorderData(node, posColor, negColor);
+  const basePie = buildNodePieAndBorderData(
+    node,
+    posColor,
+    negColor,
+    lambdaMode
+  );
   const activeVectors = node.activeVectors;
   if (
     basePie.pieSize === "0%" ||
@@ -369,14 +392,23 @@ export function buildSeparatedPieAndBorderData(
   const shadedColors: string[] = [];
   for (let i = 0; i < k; i++) {
     const baseColor = String(basePie[`pie${i + 1}Color`]);
-    const tint = SLICE_SHADE_TINTS[getSliceContrastStep(i, k)];
-    shadedColors.push(blendHexColor(baseColor, tint));
+    if (baseColor === LAMBDA_INACTIVE_COLOR) {
+      shadedColors.push(LAMBDA_INACTIVE_COLOR);
+    } else if (lambdaMode) {
+      shadedColors.push(
+        LAMBDA_ACTIVE_SLICE_SHADES[getSliceContrastStep(i, k)]
+      );
+    } else {
+      const tint = SLICE_SHADE_TINTS[getSliceContrastStep(i, k)];
+      shadedColors.push(blendHexColor(baseColor, tint));
+    }
   }
 
   const data: NodePieAndBorderData = { ...basePie };
+  const defaultSliceColor = lambdaMode ? LAMBDA_ACTIVE_COLOR : posColor;
   for (let i = 1; i <= 16; i++) {
     data[`pie${i}Size`] = 0;
-    data[`pie${i}Color`] = posColor;
+    data[`pie${i}Color`] = defaultSliceColor;
   }
 
   if (k <= 8) {
@@ -417,6 +449,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       graphData,
       clickedVector,
       unanimousLayoutEnabled = false,
+      lambdaMode,
       alertLoading,
       impactResult,
       impactLoading,
@@ -434,6 +467,9 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     ref
   ) => {
     const { state, actions } = useStateMachine({ updateShowError });
+    const effectiveLambdaMode = lambdaMode ?? Boolean(state.lambdaMode);
+    const effectiveLambdaModeRef = useRef<boolean>(effectiveLambdaMode);
+    effectiveLambdaModeRef.current = effectiveLambdaMode;
     const cyRef = useRef<cytoscape.Core | null>(null);
     const initializedCyRef = useRef<cytoscape.Core | null>(null);
     const [selectedNode, setSelectedNode] = useState<ICustomNode | null>(null);
@@ -739,6 +775,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       const baseSizes = computeNodeBaseSizeMap(nodes);
       const activeColors = curNodeColorRef.current;
       const sizeMultiplier = curNodeSizeRef.current;
+      const isLambda = effectiveLambdaModeRef.current;
 
       nodes.forEach((node) => {
         const baseSize = baseSizes.get(node.id) ?? 48;
@@ -746,16 +783,18 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         const pieData = buildSeparatedPieAndBorderData(
           node,
           activeColors.pos,
-          activeColors.neg
+          activeColors.neg,
+          isLambda
         );
         const positive = isNodePositive(node);
-        const nodeColor = !isActive
-          ? "#9ca3af"
-          : node.signConsensus === "mixed"
-          ? "#f9931f"
-          : positive
-          ? activeColors.pos
-          : activeColors.neg;
+        const nodeColor = resolveNodeFillColor(
+          isActive,
+          isLambda,
+          node.signConsensus,
+          positive,
+          activeColors.pos,
+          activeColors.neg
+        );
         elementsList.push({
           data: {
             id: node.id,
@@ -986,7 +1025,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         cancelled = true;
         fetchSeqRef.current += 1;
       };
-    }, [graphData, clickedVector, unanimousLayoutEnabled, fetchData]);
+    }, [graphData, clickedVector, unanimousLayoutEnabled, effectiveLambdaMode, fetchData]);
 
     useEffect(() => {
       const cy = cyRef.current;
@@ -1240,6 +1279,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       setCurNodeColor(nextColors);
 
       cyRef.current?.nodes().forEach(function (node) {
+        const isLambda = effectiveLambdaModeRef.current;
         const pieData = buildSeparatedPieAndBorderData(
           {
             id: node.id(),
@@ -1250,21 +1290,22 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
             isActive: node.data("isActive"),
           } as ICustomNode,
           nextColors.pos,
-          nextColors.neg
+          nextColors.neg,
+          isLambda
         );
         node.data(pieData);
 
-        if (node.data("isActive") === false) {
-          return;
-        }
-        if (node.data("signConsensus") === "mixed") {
-          node.data("color", "#f9931f");
-        } else if (
-          (node.data("positive") === true && nodeType === "pos") ||
-          (node.data("positive") === false && nodeType === "neg")
-        ) {
-          node.data("color", color);
-        }
+        node.data(
+          "color",
+          resolveNodeFillColor(
+            node.data("isActive") !== false,
+            isLambda,
+            node.data("signConsensus"),
+            node.data("positive") === true,
+            nextColors.pos,
+            nextColors.neg
+          )
+        );
       });
     };
 

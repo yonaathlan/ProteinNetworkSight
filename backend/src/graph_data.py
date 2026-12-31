@@ -313,15 +313,6 @@ def clean_superposed_data(
             sign_consensus = "mixed"
             fallback_color = "#f9931f"
 
-        active_lambda_vectors = [
-            v for v in active_vectors if vector_values[v].get("isActive", True)
-        ]
-        node_is_active = True
-        if any_lambda:
-            node_is_active = len(active_lambda_vectors) > 0
-            if not node_is_active:
-                fallback_color = "#9ca3af"
-
         rep_entry = max(
             vector_values.values(),
             key=lambda entry: (abs(entry["value"]), entry["value"]),
@@ -331,6 +322,17 @@ def clean_superposed_data(
         abs_sum = sum(abs(entry["value"]) for entry in vector_values.values())
         if not math.isfinite(signed_sum) or not math.isfinite(abs_sum):
             raise ValueError(f"Superposed sum for '{OriginalName}' must be finite")
+
+        active_lambda_vectors = [
+            v for v in active_vectors if vector_values[v].get("isActive", True)
+        ]
+        node_is_active = True
+        if any_lambda:
+            # Overall node activity in Lambda Mode requires net positive signedSum;
+            # opposing vectors that cancel out (signedSum <= 0) become inactive.
+            node_is_active = signed_sum > 0.0
+            if not node_is_active:
+                fallback_color = "#9ca3af"
 
         node = Node(
             OriginalName,

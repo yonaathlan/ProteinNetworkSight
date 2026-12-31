@@ -38,6 +38,39 @@
     width: 100%;
 }
 
+.threshold-bulk-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #e5e7eb;
+    flex-shrink: 0;
+}
+
+.threshold-bulk-bar .threshold-bulk-input {
+    width: 100px;
+    height: 40px;
+    margin-top: 0;
+}
+
+.threshold-bulk-bar .threshold-bulk-btn {
+    width: auto;
+    min-width: max-content;
+    height: auto;
+    min-height: 40px;
+    padding: 8px 12px;
+    margin: 0;
+    white-space: nowrap;
+    font-size: 14px;
+    line-height: 1.25;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
 .Threshfield {
     flex: 1 1 140px;
     min-width: 0;

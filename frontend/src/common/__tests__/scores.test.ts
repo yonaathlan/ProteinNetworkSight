@@ -5,12 +5,14 @@ describe("computeNodeScores", () => {
     expect(computeNodeScores({ size: 2.0, linksWeights: 1.0 })).toEqual({
       proteinDeviationScore: 1.5,
       finalScore: 1.5,
+      signedSum: 2.0,
     });
 
     // Negative single-vector value: |value| for deviation, signed value for Final Score
     expect(computeNodeScores({ size: -0.8, linksWeights: 1.2 })).toEqual({
       proteinDeviationScore: 1.0,
       finalScore: 0.2,
+      signedSum: -0.8,
     });
   });
 
@@ -29,6 +31,7 @@ describe("computeNodeScores", () => {
     ).toEqual({
       proteinDeviationScore: 1.2,
       finalScore: 0.6,
+      signedSum: 0.2,
     });
 
     // Negative consensus preserves negative sign in Final Score
@@ -42,6 +45,25 @@ describe("computeNodeScores", () => {
     ).toEqual({
       proteinDeviationScore: 0.8,
       finalScore: -0.4,
+      signedSum: -1.2,
+    });
+
+    // Exact +/- cancellation: signedSum === 0 while finalScore === linksWeights / 2
+    expect(
+      computeNodeScores({
+        size: 0.8,
+        linksWeights: 1.4,
+        signedSum: 0,
+        absSum: 1.6,
+        vectorValues: {
+          V1: { value: 0.8, sign: 1 },
+          V2: { value: -0.8, sign: -1 },
+        },
+      })
+    ).toEqual({
+      proteinDeviationScore: 1.5,
+      finalScore: 0.7,
+      signedSum: 0,
     });
   });
 
@@ -58,15 +80,24 @@ describe("computeNodeScores", () => {
     ).toEqual({
       proteinDeviationScore: 1.0,
       finalScore: 0.5,
+      signedSum: 0,
+    });
+
+    expect(computeNodeScores({ size: 1.5, linksWeights: NaN })).toEqual({
+      proteinDeviationScore: null,
+      finalScore: null,
+      signedSum: 1.5,
     });
 
     expect(computeNodeScores({ size: NaN, linksWeights: 1.0 })).toEqual({
       proteinDeviationScore: null,
       finalScore: null,
+      signedSum: null,
     });
     expect(computeNodeScores(null)).toEqual({
       proteinDeviationScore: null,
       finalScore: null,
+      signedSum: null,
     });
   });
 });

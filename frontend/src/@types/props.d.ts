@@ -78,6 +78,7 @@ export interface IGraphProps {
   clickedVector: string;
   selectedVectors?: string[];
   unanimousLayoutEnabled?: boolean;
+  lambdaMode?: boolean;
   alertLoading: () => void;
   impactResult?: ImpactResponse | null;
   impactLoading?: boolean;

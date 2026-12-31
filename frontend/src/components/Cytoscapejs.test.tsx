@@ -136,11 +136,14 @@ import Panel from "./Panel";
 import {
   applyCascadeClassesToCy,
   applyOptimizerClassesToCy,
+  buildSeparatedPieAndBorderData,
   CASCADE_STYLES,
   CytoscapeStyle,
   OPTIMIZER_STYLES,
+  resolveNodeFillColor,
   updateEdgeOpacityInStyles,
 } from "./Cytoscapejs";
+import { buildNodePieAndBorderData } from "../common/superposition";
 
 describe("Cytoscape cascade visualization and style helpers", () => {
   test("updateEdgeOpacityInStyles updates edge opacity and preserves all cascade styles", () => {
@@ -517,19 +520,28 @@ describe("ResultS isolated cascade loading and error state", () => {
     expect(
       (screen.getByLabelText("Max Hops") as HTMLInputElement).value
     ).toBe("1");
-    expect(
-      (screen.getByLabelText("Max Targets (k)") as HTMLInputElement).value
-    ).toBe("500");
+    const kInput = screen.getByLabelText("Max Targets (k)") as HTMLInputElement;
+    expect(kInput.value).toBe("500");
 
-    // Preset buttons k = 3 and Max update maxTargets
-    fireEvent.click(screen.getByRole("button", { name: "k = 3" }));
-    expect(
-      (screen.getByLabelText("Max Targets (k)") as HTMLInputElement).value
-    ).toBe("3");
-    fireEvent.click(screen.getByRole("button", { name: "Max" }));
-    expect(
-      (screen.getByLabelText("Max Targets (k)") as HTMLInputElement).value
-    ).toBe("500");
+    // Preset quick-select buttons k = 3 and Max are removed
+    expect(screen.queryByRole("button", { name: "k = 3" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Max" })).not.toBeInTheDocument();
+
+    // Clearing k keeps '' while typing, and defaults to current max (500) on blur
+    fireEvent.change(kInput, { target: { value: "" } });
+    expect(kInput.value).toBe("");
+    fireEvent.blur(kInput);
+    expect(kInput.value).toBe("500");
+
+    // Invalid/out-of-range values resolve cleanly on blur
+    fireEvent.change(kInput, { target: { value: "0" } });
+    expect(kInput.value).toBe("0");
+    fireEvent.blur(kInput);
+    expect(kInput.value).toBe("500");
+
+    fireEvent.change(kInput, { target: { value: "999" } });
+    fireEvent.blur(kInput);
+    expect(kInput.value).toBe("500");
 
     // Trigger multi-seed simulateImpact under default binary_hop / max_hops=1
     await act(async () => {
@@ -676,6 +688,95 @@ describe("ResultS isolated cascade loading and error state", () => {
     });
   });
 
+  test("ResultS validates k input on Run Optimizer when cleared or typed without prior blur", async () => {
+    mockGetGraphOfVector.mockResolvedValue({
+      missingNodes: [],
+      alternatives: [],
+      graphData: {
+        nodes: [
+          { id: "TP53", size: 2, drug: [1] },
+          { id: "MDM2", size: 1.5, drug: [] },
+        ],
+        links: [{ source: "TP53", target: "MDM2", score: 0.9 }],
+        drugs: {},
+      },
+    });
+    mockOptimizeTargets.mockResolvedValue({
+      params: {
+        propagation_mode: "binary_hop",
+        gamma: null,
+        min_impact: null,
+        max_hops: 1,
+        max_targets: 500,
+        excluded_ids: [],
+      },
+      totalActiveWeight: 3.5,
+      nodeCount: 2,
+      druggableNodeCount: 1,
+      unconstrained: {
+        targets: [],
+        targetIds: [],
+        targetCount: 0,
+        collapseScore: 0,
+        impactedWeight: 0,
+        impactedCount: 0,
+        solver: "branch_and_bound",
+      },
+      druggableConstrained: {
+        targets: [],
+        targetIds: [],
+        targetCount: 0,
+        collapseScore: 0,
+        impactedWeight: 0,
+        impactedCount: 0,
+        solver: "branch_and_bound",
+      },
+      druggabilityGap: {
+        collapseScoreDelta: 0,
+        targetCountDelta: 0,
+        droppedKeyTargets: [],
+      },
+    });
+
+    render(<Result step={3} goNextStep={jest.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    });
+
+    const kInput = screen.getByLabelText("Max Targets (k)") as HTMLInputElement;
+
+    // Clear k without blurring and click Run Optimizer -> defaults to 500
+    fireEvent.change(kInput, { target: { value: "" } });
+    expect(kInput.value).toBe("");
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Run Optimizer"));
+    });
+
+    expect(kInput.value).toBe("500");
+    expect(mockOptimizeTargets).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ max_targets: 500 }),
+      expect.any(Object)
+    );
+
+    // Enter valid k without blurring and click Run Optimizer -> passes parsed k
+    fireEvent.change(kInput, { target: { value: "3" } });
+    expect(kInput.value).toBe("3");
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Run Optimizer"));
+    });
+
+    expect(kInput.value).toBe("3");
+    expect(mockOptimizeTargets).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ max_targets: 3 }),
+      expect.any(Object)
+    );
+  });
+
   test("Panel renders Druggable vs No Drug badge and Exclude/Include toggle callback", () => {
     const onToggle = jest.fn();
     const { rerender } = render(
@@ -783,6 +884,7 @@ describe("ResultS isolated cascade loading and error state", () => {
     const lambdaInput = screen.getByLabelText("Lambda for V1") as HTMLInputElement;
     const lambdaCheckbox = screen.getByLabelText("Lambda Mode") as HTMLInputElement;
     expect(lambdaCheckbox.checked).toBe(false);
+    expect(capturedGraphProps.lambdaMode).toBe(false);
 
     await act(async () => {
       fireEvent.change(lambdaInput, { target: { value: "-0.5" } });
@@ -790,6 +892,7 @@ describe("ResultS isolated cascade loading and error state", () => {
 
     await waitFor(() => {
       expect(lambdaCheckbox.checked).toBe(true);
+      expect(capturedGraphProps.lambdaMode).toBe(true);
       expect(mockGetGraphOfVector).toHaveBeenLastCalledWith(
         "V1",
         expect.anything(),
@@ -803,5 +906,95 @@ describe("ResultS isolated cascade loading and error state", () => {
         -0.5
       );
     });
+  });
+
+  test("Lambda Mode colors active slices black/dark-charcoal and inactive slices light gray; blue/red only when OFF", () => {
+    const superposedNode = {
+      id: "P1",
+      string_name: "P1",
+      info: "",
+      color: "#f9931f",
+      size: 1.0,
+      drug: [],
+      links: [],
+      linksWeights: 0,
+      activeVectors: ["V1", "V2", "V3"],
+      overlapCount: 3,
+      signConsensus: "mixed" as const,
+      isActive: true,
+      vectorValues: {
+        V1: { value: 1.0, sign: 1 as const, isActive: true },
+        V2: { value: 0.6, sign: 1 as const, isActive: true },
+        V3: { value: -0.4, sign: -1 as const, isActive: false },
+      },
+    };
+
+    // Lambda Mode OFF: uses blue/red for active correlation/anti-correlation
+    const rawPie = buildNodePieAndBorderData(
+      {
+        ...superposedNode,
+        isActive: undefined,
+        vectorValues: {
+          V1: { value: 1.0, sign: 1 as const },
+          V2: { value: 0.6, sign: 1 as const },
+          V3: { value: -0.4, sign: -1 as const },
+        },
+      },
+      "#0047AB",
+      "#ff0000",
+      false
+    );
+    expect(rawPie.pie1Color).toBe("#0047AB");
+    expect(rawPie.pie2Color).toBe("#0047AB");
+    expect(rawPie.pie3Color).toBe("#ff0000");
+
+    // Lambda Mode ON: base pie uses #111827 for active slices and #9ca3af for inactive slices
+    const lamPie = buildNodePieAndBorderData(
+      superposedNode,
+      "#0047AB",
+      "#ff0000",
+      true
+    );
+    expect(lamPie.pie1Color).toBe("#111827");
+    expect(lamPie.pie2Color).toBe("#111827");
+    expect(lamPie.pie3Color).toBe("#9ca3af");
+
+    // Separated pie in Lambda Mode ON uses distinct dark charcoal shades for adjacent active slices,
+    // preserves #9ca3af for inactive slice, and never emits blue/red.
+    const sepLamPie = buildSeparatedPieAndBorderData(
+      superposedNode,
+      "#0047AB",
+      "#ff0000",
+      true
+    );
+    expect(sepLamPie.pie1Color).toBe("#111827");
+    expect(sepLamPie.pie3Color).toBe("#1f2937");
+    expect(sepLamPie.pie5Color).toBe("#9ca3af");
+    const allPieColors = Object.entries(sepLamPie)
+      .filter(([k]) => /^pie\d+Color$/.test(k))
+      .map(([, v]) => String(v).toLowerCase());
+    expect(allPieColors).not.toContain("#0047ab");
+    expect(allPieColors).not.toContain("#ff0000");
+
+    // Solid node fill colors: Lambda Mode ON -> #111827 active / #9ca3af inactive;
+    // Lambda Mode OFF -> blue/red/mixed.
+    expect(
+      resolveNodeFillColor(true, true, "positive", true, "#0047AB", "#ff0000")
+    ).toBe("#111827");
+    expect(
+      resolveNodeFillColor(true, true, "mixed", true, "#0047AB", "#ff0000")
+    ).toBe("#111827");
+    expect(
+      resolveNodeFillColor(false, true, "negative", false, "#0047AB", "#ff0000")
+    ).toBe("#9ca3af");
+    expect(
+      resolveNodeFillColor(true, false, "positive", true, "#0047AB", "#ff0000")
+    ).toBe("#0047AB");
+    expect(
+      resolveNodeFillColor(true, false, "negative", false, "#0047AB", "#ff0000")
+    ).toBe("#ff0000");
+    expect(
+      resolveNodeFillColor(true, false, "mixed", true, "#0047AB", "#ff0000")
+    ).toBe("#f9931f");
   });
 });

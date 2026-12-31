@@ -66,6 +66,9 @@ export function computeNodeBaseSizeMap(
   return sizeMap;
 }
 
+export const LAMBDA_ACTIVE_COLOR = "#111827";
+export const LAMBDA_INACTIVE_COLOR = "#9ca3af";
+
 /**
  * Builds native Cytoscape.js pie-1..16 and overlap/consensus border attributes
  * for a single-vector or superposed node.
@@ -73,7 +76,8 @@ export function computeNodeBaseSizeMap(
 export function buildNodePieAndBorderData(
   node: ICustomNode,
   posColor: string,
-  negColor: string
+  negColor: string,
+  lambdaMode = false
 ): NodePieAndBorderData {
   const data: NodePieAndBorderData = {
     pieSize: "0%",
@@ -82,9 +86,10 @@ export function buildNodePieAndBorderData(
     borderColor: "#ffffff",
   };
 
+  const defaultSliceColor = lambdaMode ? LAMBDA_ACTIVE_COLOR : posColor;
   for (let i = 1; i <= 16; i++) {
     data[`pie${i}Size`] = 0;
-    data[`pie${i}Color`] = posColor;
+    data[`pie${i}Color`] = defaultSliceColor;
   }
 
   const activeVectors = node.activeVectors;
@@ -134,12 +139,23 @@ export function buildNodePieAndBorderData(
   for (let i = 0; i < k; i++) {
     const vec = orderedVectors[i];
     const entry = safeGet(vectorValues, vec);
-    const sliceColor =
-      entry?.isActive === false
-        ? "#9ca3af"
-        : entry && entry.sign < 0
-        ? negColor
-        : posColor;
+    let sliceColor: string;
+    if (lambdaMode) {
+      const isSliceInactive = entry
+        ? entry.isActive === false ||
+          (entry.isActive === undefined && entry.sign <= 0)
+        : true;
+      sliceColor = isSliceInactive
+        ? LAMBDA_INACTIVE_COLOR
+        : LAMBDA_ACTIVE_COLOR;
+    } else {
+      sliceColor =
+        entry?.isActive === false
+          ? LAMBDA_INACTIVE_COLOR
+          : entry && entry.sign < 0
+          ? negColor
+          : posColor;
+    }
     data[`pie${i + 1}Size`] = sliceSize;
     data[`pie${i + 1}Color`] = sliceColor;
   }
