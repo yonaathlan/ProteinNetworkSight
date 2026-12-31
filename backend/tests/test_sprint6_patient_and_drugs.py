@@ -891,3 +891,61 @@ def test_drugs_targets_and_dual_inhibitor_rules_length_caps(client):
         == 400
     )
 
+
+def test_patient_selection_with_process_to_vector_consistent_namespaces(client):
+    p2v = {"L1": "G1", "L3": "G3", "L11": "G11"}
+    cohort_resp = client.post(
+        "/api/cohort/barcodes",
+        json={
+            "patients": {"Pat_L": {"L1": 0.2, "L3": -3.5, "L11": 4.2}},
+            "processes": ["L1", "L3", "L11"],
+            "process_to_vector": p2v,
+        },
+    )
+    assert cohort_resp.status_code == 200
+    cohort_body = json.loads(cohort_resp.data)
+    assert cohort_body["processes"] == ["L1", "L3", "L11"]
+    pat = cohort_body["patients"][0]
+    assert pat["lambdas"] == pytest.approx({"G1": 0.2, "G3": -3.5, "G11": 4.2})
+
+    # Selecting patient using consistent raw L-matrix keys and processes hits cache cleanly
+    raw_sel = client.post(
+        "/api/cohort/barcodes",
+        json={
+            "patient_id": "Pat_L",
+            "lambdas": {"L1": 0.2, "L3": -3.5, "L11": 4.2},
+            "processes": ["L1", "L3", "L11"],
+            "process_to_vector": p2v,
+        },
+    )
+    assert raw_sel.status_code == 200
+    raw_sel_body = json.loads(raw_sel.data)
+    assert raw_sel_body["cacheHit"] is True
+    assert raw_sel_body["barcode"] == "L3-|L11+"
+    assert raw_sel_body["activeVectors"] == ["G3", "G11"]
+    assert raw_sel_body["lambdas"] == pytest.approx({"G1": 0.2, "G3": -3.5, "G11": 4.2})
+
+    # Selecting patient with mapped G-keys and consistent G-processes also succeeds
+    mapped_sel = client.post(
+        "/api/cohort/barcodes",
+        json={
+            "patient_id": "Pat_L",
+            "lambdas": pat["lambdas"],
+            "processes": ["G1", "G3", "G11"],
+        },
+    )
+    assert mapped_sel.status_code == 200
+
+    # Mixing mapped G-keys in lambdas with raw L-names in processes still fails validation with HTTP 400
+    mixed_sel = client.post(
+        "/api/cohort/barcodes",
+        json={
+            "patient_id": "Pat_L",
+            "lambdas": pat["lambdas"],
+            "processes": cohort_body["processes"],
+            "process_to_vector": p2v,
+        },
+    )
+    assert mixed_sel.status_code == 400
+    assert "lambdas contains processes outside declared 'processes'" in json.loads(mixed_sel.data)["error"]
+

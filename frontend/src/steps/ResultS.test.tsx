@@ -869,4 +869,157 @@ describe("ResultS Sprint 6 Patient Cohort & Drug Sandbox", () => {
       expect(capturedGraphProps.graphData.nodes.length).toBeGreaterThan(0);
     });
   });
+
+  test("clicking patient after cohort upload with backend-mapped G lambdas (L3/L11 -> G3/G11) keeps processes and lambdas consistent without HTTP 400", async () => {
+    mockStateOverrides = {
+      vectorsHeaders: ["G1", "G3", "G11"],
+      thresholds: {
+        G1: { pos: 0.1, neg: -0.1 },
+        G3: { pos: 0.1, neg: -0.1 },
+        G11: { pos: 0.1, neg: -0.1 },
+      },
+      tooManyModal: { G1: 0, G3: 0, G11: 0 },
+    };
+
+    const singlePatientRequests: Array<Record<string, unknown>> = [];
+    const fetchMock = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (urlStr.endsWith("/cohort/barcodes") && body.patients) {
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "cohort",
+            errorLimit: 2.17667696445674,
+            processes: ["L1", "L3", "L11"],
+            patientCount: 1,
+            distinctBarcodeCount: 1,
+            patients: [
+              {
+                patientId: "Pat_L",
+                barcode: "L3-|L11+",
+                isSteadyState: false,
+                activeVectors: ["G3", "G11"],
+                lambdas: { G1: 0.2, G3: -3.5, G11: 4.2 },
+                activeProcessLambdas: { G3: -3.5, G11: 4.2 },
+                activeProcesses: [
+                  {
+                    process: "L3",
+                    vector: "G3",
+                    sign: "-",
+                    canonicalLambda: -1.0,
+                    lambda: -3.5,
+                    absLambda: 3.5,
+                  },
+                  {
+                    process: "L11",
+                    vector: "G11",
+                    sign: "+",
+                    canonicalLambda: 1.0,
+                    lambda: 4.2,
+                    absLambda: 4.2,
+                  },
+                ],
+                cacheHit: false,
+              },
+            ],
+            barcodeSummary: [
+              {
+                barcode: "L3-|L11+",
+                isSteadyState: false,
+                patientCount: 1,
+                patientIds: ["Pat_L"],
+                activeVectors: ["G3", "G11"],
+              },
+            ],
+            cacheStats: { hits: 0, misses: 1, size: 1, maxsize: 4096 },
+          }),
+        } as Response;
+      }
+
+      if (urlStr.endsWith("/cohort/barcodes") && body.lambdas) {
+        singlePatientRequests.push(body);
+        const declared = new Set<string>(Array.isArray(body.processes) ? body.processes : []);
+        const lambdaKeys = Object.keys(body.lambdas);
+        if (declared.size > 0 && lambdaKeys.some((k) => !declared.has(k))) {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              error: "lambdas contains processes outside declared 'processes'",
+            }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "single_patient",
+            errorLimit: 2.17667696445674,
+            patientId: "Pat_L",
+            barcode: "L3-|L11+",
+            isSteadyState: false,
+            activeVectors: ["G3", "G11"],
+            lambdas: { G1: 0.2, G3: -3.5, G11: 4.2 },
+            activeProcessLambdas: { G3: -3.5, G11: 4.2 },
+            activeProcesses: [],
+            cacheHit: true,
+            cacheStats: { hits: 1, misses: 1, size: 1, maxsize: 4096 },
+          }),
+        } as Response;
+      }
+
+      throw new Error(`Unexpected fetch URL: ${urlStr}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<Result step={5} goNextStep={jest.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    });
+
+    const csvFile = new File(
+      ["PatientID,L1,L3,L11\nPat_L,0.2,-3.5,4.2\n"],
+      "cohort_l_mapped.csv",
+      { type: "text/csv" }
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Upload Patient Cohort"), {
+        target: { files: [csvFile] },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Pat_L")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Pat_L/i }));
+    });
+
+    await waitFor(() => {
+      expect(mockGetSuperposedGraph).toHaveBeenCalledWith(
+        ["G3", "G11"],
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        0.4,
+        false,
+        expect.any(Function),
+        expect.any(Function),
+        true,
+        expect.objectContaining({ G3: -3.5, G11: 4.2 })
+      );
+    });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(singlePatientRequests).toHaveLength(1);
+    expect(singlePatientRequests[0]).toMatchObject({
+      patient_id: "Pat_L",
+      processes: ["L1", "L3", "L11"],
+      lambdas: { L1: 0.2, L3: -3.5, L11: 4.2 },
+      process_to_vector: { L1: "G1", L3: "G3", L11: "G11" },
+    });
+  });
 });

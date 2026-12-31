@@ -3,6 +3,8 @@ import { MAX_FILE_SIZE_BYTES } from "../Constants";
 import { DrugSandboxResponse } from "../@types/drugSandbox";
 import {
   buildProcessToVectorMap,
+  buildSinglePatientBarcodePayload,
+  DEFAULT_ERROR_LIMIT,
   mapProcessToVector,
   parseLMatrixFile,
   toImpactResponseFromSandbox,
@@ -184,5 +186,142 @@ describe("drugSandbox utilities", () => {
     expect(
       buildProcessToVectorMap(["L3", "P3"], ["G3"])
     ).toEqual({});
+  });
+
+  test("buildSinglePatientBarcodePayload keeps processes and lambdas keys in the same namespace", () => {
+    // When raw L-matrix lambdas are available alongside mapped G-prefixed patient.lambdas,
+    // prefer raw lambdas so keys match cohort processes ["L1", "L3", "L11"].
+    const withRaw = buildSinglePatientBarcodePayload({
+      patientId: "Pat_L",
+      patientLambdas: { G1: 0.2, G3: -3.5, G11: 4.2 },
+      rawPatientLambdas: { L1: 0.2, L3: -3.5, L11: 4.2 },
+      cohortProcesses: ["L1", "L3", "L11"],
+      vectorsHeaders: ["G1", "G3", "G11"],
+      errorLimit: DEFAULT_ERROR_LIMIT,
+    });
+    expect(withRaw.request.processes).toEqual(["L1", "L3", "L11"]);
+    expect(withRaw.request.lambdas).toEqual({ L1: 0.2, L3: -3.5, L11: 4.2 });
+    expect(withRaw.request.process_to_vector).toEqual({
+      L1: "G1",
+      L3: "G3",
+      L11: "G11",
+    });
+    expect(
+      Object.keys(withRaw.request.lambdas ?? {}).every((k) =>
+        withRaw.request.processes?.includes(k)
+      )
+    ).toBe(true);
+
+    // Without rawPatientLambdas, if patientLambdas already has mapped G keys,
+    // derive processes from mapped keys instead of mixing raw L names with G lambdas.
+    const withoutRaw = buildSinglePatientBarcodePayload({
+      patientId: "Pat_L",
+      patientLambdas: { G1: 0.2, G3: -3.5, G11: 4.2 },
+      cohortProcesses: ["L1", "L3", "L11"],
+      vectorsHeaders: ["G1", "G3", "G11"],
+      errorLimit: DEFAULT_ERROR_LIMIT,
+    });
+    expect(withoutRaw.request.processes).toEqual(["G1", "G3", "G11"]);
+    expect(withoutRaw.request.lambdas).toEqual({ G1: 0.2, G3: -3.5, G11: 4.2 });
+    expect(
+      Object.keys(withoutRaw.request.lambdas ?? {}).every((k) =>
+        withoutRaw.request.processes?.includes(k)
+      )
+    ).toBe(true);
+    expect(withoutRaw.appliedProcessToVector).toEqual({
+      L1: "G1",
+      L3: "G3",
+      L11: "G11",
+    });
+  });
+
+  test("buildSinglePatientBarcodePayload rejects non-finite lambda values", () => {
+    for (const badVal of [NaN, Infinity, -Infinity, "1.5" as unknown as number]) {
+      expect(() =>
+        buildSinglePatientBarcodePayload({
+          patientId: "Pat_BadVal",
+          patientLambdas: { L1: badVal, L3: -1.0 },
+          cohortProcesses: ["L1", "L3"],
+          errorLimit: DEFAULT_ERROR_LIMIT,
+        })
+      ).toThrow(/non-finite/i);
+
+      expect(() =>
+        buildSinglePatientBarcodePayload({
+          patientId: "Pat_BadRawVal",
+          patientLambdas: { G1: 0.5, G3: -1.0 },
+          rawPatientLambdas: { L1: badVal, L3: -1.0 },
+          cohortProcesses: ["L1", "L3"],
+          errorLimit: DEFAULT_ERROR_LIMIT,
+        })
+      ).toThrow(/non-finite/i);
+    }
+  });
+
+  test("buildSinglePatientBarcodePayload rejects reserved prototype-pollution keys", () => {
+    for (const badKey of ["__proto__", "constructor", "prototype"]) {
+      const badLambdas = JSON.parse(
+        `{"${badKey}": 1.0, "L1": 0.5}`
+      ) as Record<string, number>;
+
+      expect(() =>
+        buildSinglePatientBarcodePayload({
+          patientId: "Pat_BadKey",
+          patientLambdas: badLambdas,
+          errorLimit: DEFAULT_ERROR_LIMIT,
+        })
+      ).toThrow(/Unsafe lambda process key/i);
+
+      expect(() =>
+        buildSinglePatientBarcodePayload({
+          patientId: "Pat_BadRawKey",
+          patientLambdas: { G1: 0.5 },
+          rawPatientLambdas: badLambdas,
+          cohortProcesses: ["L1"],
+          errorLimit: DEFAULT_ERROR_LIMIT,
+        })
+      ).toThrow(/Unsafe lambda process key/i);
+
+      expect(() =>
+        buildSinglePatientBarcodePayload({
+          patientId: "Pat_BadCohortKey",
+          patientLambdas: { L1: 0.5 },
+          cohortProcesses: ["L1", badKey],
+          errorLimit: DEFAULT_ERROR_LIMIT,
+        })
+      ).toThrow(/Unsafe cohort process key/i);
+    }
+  });
+
+  test("buildSinglePatientBarcodePayload rejects mixed-namespace and out-of-cohort lambdas", () => {
+    expect(() =>
+      buildSinglePatientBarcodePayload({
+        patientId: "Pat_Mixed",
+        patientLambdas: { L1: 0.2, G3: -3.5 },
+        cohortProcesses: ["L1", "L3"],
+        errorLimit: DEFAULT_ERROR_LIMIT,
+      })
+    ).toThrow(/mix namespaces|outside cohortProcesses/i);
+
+    expect(() =>
+      buildSinglePatientBarcodePayload({
+        patientId: "Pat_MixedWithVectors",
+        patientLambdas: { L1: 0.2, G3: -3.5 },
+        cohortProcesses: ["L1", "L3"],
+        vectorsHeaders: ["G1", "G3"],
+        errorLimit: DEFAULT_ERROR_LIMIT,
+      })
+    ).toThrow(/mix namespaces|outside cohortProcesses/i);
+
+    expect(() =>
+      buildSinglePatientBarcodePayload({
+        patientId: "Pat_RawOutsideCohort",
+        patientLambdas: { G1: 0.2, G3: -3.5 },
+        rawPatientLambdas: { L1: 0.2, G3: -3.5 },
+        cohortProcesses: ["L1", "L3"],
+        vectorsHeaders: ["G1", "G3"],
+        errorLimit: DEFAULT_ERROR_LIMIT,
+      })
+    ).toThrow(/outside cohortProcesses/i);
   });
 });

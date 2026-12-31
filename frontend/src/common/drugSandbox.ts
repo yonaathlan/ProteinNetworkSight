@@ -153,6 +153,137 @@ export function buildProcessToVectorMap(
   return mapping;
 }
 
+export interface BuildSinglePatientPayloadParams {
+  patientId: string;
+  patientLambdas: Record<string, number>;
+  rawPatientLambdas?: Record<string, number> | null;
+  cohortProcesses?: string[];
+  vectorsHeaders?: string[];
+  explicitProcessToVector?: Record<string, string>;
+  errorLimit: number;
+}
+
+/**
+ * Builds a single-patient `POST /api/cohort/barcodes` payload whose `lambdas`
+ * keys and `processes` array stay in the same namespace (preferring raw cohort
+ * lambdas when available, or deriving `processes` from mapped lambda keys so
+ * raw L/P names and mapped G names are never mixed).
+ */
+export function buildSinglePatientBarcodePayload(
+  params: BuildSinglePatientPayloadParams
+): {
+  request: ResolveBarcodesRequest;
+  resolvedMap: Record<string, string>;
+  appliedProcessToVector: Record<string, string>;
+} {
+  const hasRawPatientLambdas =
+    Boolean(params.rawPatientLambdas) &&
+    Object.keys(params.rawPatientLambdas as Record<string, number>).length > 0;
+  const rawSource = hasRawPatientLambdas
+    ? (params.rawPatientLambdas as Record<string, number>)
+    : params.patientLambdas;
+
+  const cleanLambdas: Record<string, number> = Object.create(null);
+  for (const key of Object.keys(rawSource ?? {})) {
+    if (!isSafeKey(key)) {
+      throw new Error(`Unsafe lambda process key '${key}' is not allowed.`);
+    }
+    const val = rawSource[key];
+    if (typeof val !== "number" || !Number.isFinite(val)) {
+      throw new Error(
+        `Invalid non-finite lambda value for process '${key}'.`
+      );
+    }
+    safeSet(cleanLambdas, key, val);
+  }
+
+  const cohortProcs: string[] = [];
+  if (Array.isArray(params.cohortProcesses)) {
+    for (const proc of params.cohortProcesses) {
+      if (!isSafeKey(proc)) {
+        throw new Error(
+          `Unsafe cohort process key '${String(proc)}' is not allowed.`
+        );
+      }
+      cohortProcs.push(proc);
+    }
+  }
+
+  const lambdaKeys = Object.keys(cleanLambdas);
+  const cohortSet = new Set(cohortProcs);
+  const allLambdaKeysInCohort =
+    cohortProcs.length > 0 &&
+    lambdaKeys.length > 0 &&
+    lambdaKeys.every((k) => cohortSet.has(k));
+
+  const cohortProcessToVector: Record<string, string> =
+    cohortProcs.length > 0
+      ? buildProcessToVectorMap(
+          cohortProcs,
+          params.vectorsHeaders ?? [],
+          params.explicitProcessToVector
+        )
+      : Object.create(null);
+
+  if (cohortProcs.length > 0 && lambdaKeys.length > 0 && !allLambdaKeysInCohort) {
+    if (hasRawPatientLambdas) {
+      const unexpected = lambdaKeys.filter((k) => !cohortSet.has(k));
+      throw new Error(
+        `Raw patient lambdas contain keys outside cohortProcesses: ${unexpected.join(", ")}.`
+      );
+    }
+
+    const mappedVectorTargets = new Set(Object.values(cohortProcessToVector));
+    const allLambdaKeysInMappedVectors =
+      mappedVectorTargets.size > 0 &&
+      lambdaKeys.every((k) => mappedVectorTargets.has(k));
+
+    if (!allLambdaKeysInMappedVectors) {
+      const unmapped = lambdaKeys.filter(
+        (k) => !cohortSet.has(k) && !mappedVectorTargets.has(k)
+      );
+      const detail =
+        unmapped.length > 0
+          ? `unmapped keys: ${unmapped.join(", ")}`
+          : `mixed cohort and vector keys: ${lambdaKeys.join(", ")}`;
+      throw new Error(
+        `Patient lambdas cannot mix namespaces or reference keys outside cohortProcesses (${cohortProcs.join(", ")}): ${detail}.`
+      );
+    }
+  }
+
+  const declaredProcesses = allLambdaKeysInCohort
+    ? cohortProcs
+    : lambdaKeys.length > 0
+      ? lambdaKeys
+      : undefined;
+
+  const resolvedMap = buildProcessToVectorMap(
+    declaredProcesses ?? lambdaKeys,
+    params.vectorsHeaders ?? [],
+    params.explicitProcessToVector
+  );
+
+  const appliedProcessToVector =
+    cohortProcs.length > 0 && !allLambdaKeysInCohort
+      ? cohortProcessToVector
+      : resolvedMap;
+
+  const request: ResolveBarcodesRequest = {
+    patient_id: params.patientId,
+    lambdas: cleanLambdas,
+    error_limit: params.errorLimit,
+    ...(declaredProcesses && declaredProcesses.length > 0
+      ? { processes: declaredProcesses }
+      : {}),
+    ...(Object.keys(resolvedMap).length > 0
+      ? { process_to_vector: resolvedMap }
+      : {}),
+  };
+
+  return { request, resolvedMap, appliedProcessToVector };
+}
+
 function readFileAsText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

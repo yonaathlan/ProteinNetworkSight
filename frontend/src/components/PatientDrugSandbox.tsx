@@ -10,12 +10,14 @@ import {
 } from "../@types/drugSandbox";
 import {
   buildProcessToVectorMap,
+  buildSinglePatientBarcodePayload,
   DEFAULT_ERROR_LIMIT,
   fetchDrugGroups,
   parseLMatrixFile,
   resolveCohortBarcodes,
   simulateDrugSandbox,
 } from "../common/drugSandbox";
+import { hasOwn, isSafeKey } from "../common/safeObject";
 
 export interface PatientDrugSandboxProps {
   graphData: ICustomGraphData;
@@ -68,6 +70,9 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
 
   const cohortAbortRef = useRef<AbortController | null>(null);
   const cohortSeqRef = useRef<number>(0);
+  const rawPatientsRef = useRef<Record<string, Record<string, number>> | null>(
+    null
+  );
   const patientAbortRef = useRef<AbortController | null>(null);
   const patientSeqRef = useRef<number>(0);
   const groupsAbortRef = useRef<AbortController | null>(null);
@@ -153,6 +158,7 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
       );
       if (controller.signal.aborted || cohortSeqRef.current !== seq) return;
 
+      rawPatientsRef.current = parsed.patients;
       setCohort(res);
       setBarcodeFilter("ALL");
       setSearchQuery("");
@@ -189,21 +195,24 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
 
     try {
       const parsedErrorLimit = parseErrorLimit();
-      const resolvedMap = buildProcessToVectorMap(
-        cohort?.processes ?? Object.keys(patient.lambdas ?? {}),
-        vectorsHeaders ?? [],
-        processToVector
-      );
+      const rawPatientLambdas =
+        rawPatientsRef.current &&
+        isSafeKey(patient.patientId) &&
+        hasOwn(rawPatientsRef.current, patient.patientId)
+          ? rawPatientsRef.current[patient.patientId]
+          : undefined;
+      const { request, appliedProcessToVector } =
+        buildSinglePatientBarcodePayload({
+          patientId: patient.patientId,
+          patientLambdas: patient.lambdas,
+          rawPatientLambdas,
+          cohortProcesses: cohort?.processes,
+          vectorsHeaders,
+          explicitProcessToVector: processToVector,
+          errorLimit: parsedErrorLimit,
+        });
       const res = await resolveCohortBarcodes<SinglePatientBarcodeResponse>(
-        {
-          patient_id: patient.patientId,
-          lambdas: patient.lambdas,
-          error_limit: parsedErrorLimit,
-          processes: cohort?.processes,
-          ...(Object.keys(resolvedMap).length > 0
-            ? { process_to_vector: resolvedMap }
-            : {}),
-        },
+        request,
         controller.signal
       );
       if (controller.signal.aborted || patientSeqRef.current !== seq) return;
@@ -211,7 +220,9 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
       setSelectedPatientRes(res);
       onApplyPatientBarcode(
         res,
-        Object.keys(resolvedMap).length > 0 ? resolvedMap : processToVector
+        Object.keys(appliedProcessToVector).length > 0
+          ? appliedProcessToVector
+          : processToVector
       );
     } catch (err) {
       if (
