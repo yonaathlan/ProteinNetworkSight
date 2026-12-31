@@ -17,7 +17,7 @@ import {
   resolveCohortBarcodes,
   simulateDrugSandbox,
 } from "../common/drugSandbox";
-import { hasOwn, isSafeKey } from "../common/safeObject";
+import { hasOwn, isSafeKey, safeGet, safeSet } from "../common/safeObject";
 
 export interface PatientDrugSandboxProps {
   graphData: ICustomGraphData;
@@ -31,6 +31,19 @@ export interface PatientDrugSandboxProps {
     processToVector?: Record<string, string>
   ) => void;
   onApplySandboxImpact: (res: DrugSandboxResponse) => void;
+}
+
+function dedupeSafeKeys(items: string[] | undefined): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (isSafeKey(item) && item.trim() !== "" && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
@@ -47,6 +60,11 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
     String(DEFAULT_ERROR_LIMIT)
   );
   const [cohort, setCohort] = useState<CohortBarcodesResponse | null>(null);
+  const [rawProcesses, setRawProcesses] = useState<string[]>([]);
+  const [manualProcessMap, setManualProcessMap] = useState<
+    Record<string, string>
+  >(() => Object.create(null));
+  const [mappingExpanded, setMappingExpanded] = useState<boolean>(false);
   const [cohortLoading, setCohortLoading] = useState<boolean>(false);
   const [cohortError, setCohortError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -119,6 +137,103 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
     };
   }, []);
 
+  const availableVectors = useMemo(
+    () => dedupeSafeKeys(vectorsHeaders),
+    [vectorsHeaders]
+  );
+
+  const cohortProcesses = useMemo(
+    () =>
+      dedupeSafeKeys(
+        rawProcesses.length > 0 ? rawProcesses : (cohort?.processes ?? [])
+      ),
+    [cohort, rawProcesses]
+  );
+
+  const autoProcessToVector = useMemo(
+    () =>
+      buildProcessToVectorMap(
+        cohortProcesses,
+        availableVectors,
+        processToVector
+      ),
+    [cohortProcesses, availableVectors, processToVector]
+  );
+
+  const computeMappingState = useCallback(
+    (overrides: Record<string, string>) => {
+      const selected: Record<string, string> = Object.create(null);
+      const targetToProcesses = new Map<string, string[]>();
+
+      for (const proc of cohortProcesses) {
+        let target = "";
+        if (hasOwn(overrides, proc)) {
+          const overrideVal = overrides[proc];
+          if (
+            overrideVal === "" ||
+            (isSafeKey(overrideVal) && availableVectors.includes(overrideVal))
+          ) {
+            target = overrideVal;
+          } else {
+            target = safeGet(autoProcessToVector, proc) ?? "";
+          }
+        } else {
+          target = safeGet(autoProcessToVector, proc) ?? "";
+        }
+
+        safeSet(selected, proc, target);
+        if (target !== "") {
+          const list = targetToProcesses.get(target);
+          if (list) {
+            list.push(proc);
+          } else {
+            targetToProcesses.set(target, [proc]);
+          }
+        }
+      }
+
+      const collisions: Array<{ target: string; processes: string[] }> = [];
+      const collidingTargets = new Set<string>();
+      targetToProcesses.forEach((procs, target) => {
+        if (procs.length > 1) {
+          collisions.push({ target, processes: procs });
+          collidingTargets.add(target);
+        }
+      });
+
+      // Fail closed: pass explicit empty strings for colliding or unmapped targets
+      // so unmapped selections never fall back to auto-mapping when another process is overridden.
+      const safeExplicit: Record<string, string> = Object.create(null);
+      for (const proc of cohortProcesses) {
+        const target = safeGet(selected, proc) ?? "";
+        const safeTarget =
+          target !== "" && collidingTargets.has(target) ? "" : target;
+        safeSet(safeExplicit, proc, safeTarget);
+      }
+
+      const activeMap = buildProcessToVectorMap(
+        cohortProcesses,
+        availableVectors,
+        safeExplicit
+      );
+
+      return {
+        selected,
+        collisions,
+        collidingTargets,
+        hasCollisions: collisions.length > 0,
+        safeExplicit,
+        activeMap,
+      };
+    },
+    [cohortProcesses, availableVectors, autoProcessToVector]
+  );
+
+  const mappingState = useMemo(
+    () => computeMappingState(manualProcessMap),
+    [computeMappingState, manualProcessMap]
+  );
+
   const handleCohortFileChange = async (
     event: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -142,7 +257,7 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
 
       const resolvedMap = buildProcessToVectorMap(
         parsed.processes,
-        vectorsHeaders ?? [],
+        availableVectors,
         processToVector
       );
       const res = await resolveCohortBarcodes<CohortBarcodesResponse>(
@@ -159,6 +274,9 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
       if (controller.signal.aborted || cohortSeqRef.current !== seq) return;
 
       rawPatientsRef.current = parsed.patients;
+      setRawProcesses(parsed.processes);
+      setManualProcessMap(Object.create(null));
+      setMappingExpanded(false);
       setCohort(res);
       setBarcodeFilter("ALL");
       setSearchQuery("");
@@ -182,7 +300,10 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
     }
   };
 
-  const handleSelectPatient = async (patient: PatientBarcodeInfo) => {
+  const resolveAndApplyPatient = async (
+    patient: PatientBarcodeInfo,
+    explicitMap: Record<string, string>
+  ) => {
     if (patientAbortRef.current) {
       patientAbortRef.current.abort();
     }
@@ -206,9 +327,9 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
           patientId: patient.patientId,
           patientLambdas: patient.lambdas,
           rawPatientLambdas,
-          cohortProcesses: cohort?.processes,
-          vectorsHeaders,
-          explicitProcessToVector: processToVector,
+          cohortProcesses,
+          vectorsHeaders: availableVectors,
+          explicitProcessToVector: explicitMap,
           errorLimit: parsedErrorLimit,
         });
       const res = await resolveCohortBarcodes<SinglePatientBarcodeResponse>(
@@ -222,7 +343,7 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
         res,
         Object.keys(appliedProcessToVector).length > 0
           ? appliedProcessToVector
-          : processToVector
+          : undefined
       );
     } catch (err) {
       if (
@@ -236,6 +357,62 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
         err instanceof Error ? err.message : "Failed to resolve patient barcode."
       );
     }
+  };
+
+  const handleSelectPatient = async (patient: PatientBarcodeInfo) => {
+    if (mappingState.hasCollisions) {
+      setCohortError(
+        "Resolve duplicate process-to-vector mappings before applying a patient."
+      );
+      return;
+    }
+    await resolveAndApplyPatient(patient, mappingState.safeExplicit);
+  };
+
+  const applyMappingOverrides = (nextOverrides: Record<string, string>) => {
+    setManualProcessMap(nextOverrides);
+
+    const nextState = computeMappingState(nextOverrides);
+    if (nextState.hasCollisions) {
+      if (patientAbortRef.current) {
+        patientAbortRef.current.abort();
+        patientAbortRef.current = null;
+      }
+      patientSeqRef.current += 1;
+      return;
+    }
+
+    if (selectedPatientId && cohort) {
+      const selectedPatient = cohort.patients.find(
+        (p) => p.patientId === selectedPatientId
+      );
+      if (selectedPatient) {
+        void resolveAndApplyPatient(selectedPatient, nextState.safeExplicit);
+      }
+    }
+  };
+
+  const handleProcessMappingChange = (proc: string, nextTarget: string) => {
+    if (!isSafeKey(proc)) return;
+    if (
+      nextTarget !== "" &&
+      (!isSafeKey(nextTarget) || !availableVectors.includes(nextTarget))
+    ) {
+      return;
+    }
+
+    const nextOverrides: Record<string, string> = Object.create(null);
+    for (const k of Object.keys(manualProcessMap)) {
+      if (isSafeKey(k)) {
+        safeSet(nextOverrides, k, manualProcessMap[k]);
+      }
+    }
+    safeSet(nextOverrides, proc, nextTarget);
+    applyMappingOverrides(nextOverrides);
+  };
+
+  const handleResetProcessMappings = () => {
+    applyMappingOverrides(Object.create(null));
   };
 
   const filteredPatients = useMemo(() => {
@@ -414,6 +591,78 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
                 Cache: {cohort.cacheStats.hits} hits / {cohort.cacheStats.misses} misses
               </span>
             </div>
+            {cohortProcesses.length > 0 && (
+              <div className="sandbox-mapping-section">
+                <button
+                  type="button"
+                  className="sandbox-mapping-toggle"
+                  aria-expanded={mappingExpanded}
+                  onClick={() => setMappingExpanded((prev) => !prev)}
+                >
+                  <span>
+                    Vector Mapping ({Object.keys(mappingState.activeMap).length}/
+                    {cohortProcesses.length})
+                  </span>
+                  <span>{mappingExpanded ? "\u25B2" : "\u25BC"}</span>
+                </button>
+                {mappingState.hasCollisions && (
+                  <div className="sandbox-warning" role="alert">
+                    Duplicate target vector mapping:{" "}
+                    {mappingState.collisions
+                      .map((c) => `${c.target} (${c.processes.join(", ")})`)
+                      .join("; ")}
+                    . Each cohort process must map to a unique graph vector.
+                  </div>
+                )}
+                {mappingExpanded && (
+                  <div className="sandbox-mapping-list">
+                    {cohortProcesses.map((proc) => {
+                      const currentTarget =
+                        safeGet(mappingState.selected, proc) ?? "";
+                      const isColliding =
+                        currentTarget !== "" &&
+                        mappingState.collidingTargets.has(currentTarget);
+                      return (
+                        <label key={proc} className="sandbox-mapping-row">
+                          <span className="sandbox-mapping-process">
+                            {proc}
+                          </span>
+                          <select
+                            aria-label={`Vector mapping for ${proc}`}
+                            className={
+                              isColliding
+                                ? "sandbox-select-input sandbox-mapping-select-collision"
+                                : "sandbox-select-input"
+                            }
+                            aria-invalid={isColliding}
+                            value={currentTarget}
+                            onChange={(e) =>
+                              handleProcessMappingChange(proc, e.target.value)
+                            }
+                          >
+                            <option value="">(Auto / Unmapped)</option>
+                            {availableVectors.map((vec) => (
+                              <option key={vec} value={vec}>
+                                {vec}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                    {Object.keys(manualProcessMap).length > 0 && (
+                      <button
+                        type="button"
+                        className="sandbox-mapping-reset-btn"
+                        onClick={handleResetProcessMappings}
+                      >
+                        Reset to Auto
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {selectedPatientRes && (
               <div className="sandbox-selected-patient-meta">
                 Active: <strong>{selectedPatientRes.patientId}</strong> (
@@ -459,6 +708,7 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
                           ? "sandbox-patient-row sandbox-patient-row-active"
                           : "sandbox-patient-row"
                       }
+                      disabled={mappingState.hasCollisions}
                       onClick={() => handleSelectPatient(p)}
                     >
                       <span className="sandbox-patient-id">{p.patientId}</span>
