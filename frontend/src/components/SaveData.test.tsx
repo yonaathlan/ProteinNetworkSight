@@ -1,5 +1,5 @@
 import React, { createRef } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import * as XLSX from "xlsx";
 import { ImpactResponse } from "../@types/impact";
@@ -256,5 +256,160 @@ describe("SaveData Excel export helpers and sheet ordering", () => {
       "Impact",
       "Optimizer",
     ]);
+  });
+
+  test("buildImpactSheetRows and buildOptimizerSheetRows emit Active Blocked metrics", () => {
+    const impactRows = buildImpactSheetRows({
+      ...sampleImpactResult,
+      activeBlockedCount: 2,
+      totalActiveCount: 3,
+      activeBlockedPct: 66.666667,
+    });
+    expect(impactRows.find((r) => r[0] === "Active Blocked Count")).toEqual([
+      "Active Blocked Count",
+      2,
+    ]);
+    expect(impactRows.find((r) => r[0] === "Total Active Nodes")).toEqual([
+      "Total Active Nodes",
+      3,
+    ]);
+    expect(impactRows.find((r) => r[0] === "Active Blocked (%)")).toEqual([
+      "Active Blocked (%)",
+      66.666667,
+    ]);
+
+    const optRows = buildOptimizerSheetRows({
+      ...sampleOptimizerResult,
+      activeNodeCount: 2,
+      inactiveNodeCount: 1,
+      unconstrained: {
+        ...sampleOptimizerResult.unconstrained,
+        activeBlockedCount: 2,
+        activeBlockedPct: 100,
+      },
+      druggableConstrained: {
+        ...sampleOptimizerResult.druggableConstrained,
+        activeBlockedCount: 1,
+        activeBlockedPct: 50,
+      },
+    });
+    expect(optRows.find((r) => r[0] === "Active Node Count")).toEqual([
+      "Active Node Count",
+      2,
+    ]);
+    expect(optRows.find((r) => r[0] === "Inactive Node Count")).toEqual([
+      "Inactive Node Count",
+      1,
+    ]);
+    expect(optRows.find((r) => r[0] === "Unconstrained Active Blocked Count")).toEqual([
+      "Unconstrained Active Blocked Count",
+      2,
+    ]);
+    expect(optRows.find((r) => r[0] === "Druggable-Constrained Active Blocked (%)")).toEqual([
+      "Druggable-Constrained Active Blocked (%)",
+      50,
+    ]);
+  });
+
+  test("selective export omits unchecked sheets, warns on core sheet uncheck, and guards zero-sheet export", async () => {
+    (global.URL as any).createObjectURL = jest.fn(() => "blob:mock-url");
+    (global.URL as any).revokeObjectURL = jest.fn();
+    mockGetMany.mockImplementation((keys: string[]) => {
+      if (keys.includes("suggestionsObj")) {
+        return Promise.resolve([undefined, undefined]);
+      }
+      if (keys.includes("namesStringMap")) {
+        return Promise.resolve([
+          { TP53: { stringName: "TP53", stringId: "9606.ENSP1" } },
+          ["TP53"],
+        ]);
+      }
+      return Promise.resolve([new Float64Array([1.2])]);
+    });
+
+    const ref = createRef<any>();
+    render(<SaveData ref={ref} />);
+    await waitFor(() => expect(ref.current).toBeTruthy());
+
+    // All 5 sheets checked by default; no re-import warning initially
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Unchecking Sheet2 shows re-import warning
+    const sheet2Checkbox = screen.getByLabelText(/Sheet2/i) as HTMLInputElement;
+    fireEvent.click(sheet2Checkbox);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /FileUploadS\.tsx reads Sheet1.*Sheet2.*Sheet3/i
+    );
+
+    // Unchecking Impact and exporting produces only Sheet1, Sheet3, Optimizer
+    fireEvent.click(screen.getByLabelText(/Impact/i));
+    await act(async () => {
+      await ref.current.getFormData();
+    });
+    expect(mockXlsxWrite).toHaveBeenCalledTimes(1);
+    const wb = mockXlsxWrite.mock.calls[0][0] as XLSX.WorkBook;
+    expect(wb.SheetNames).toEqual(["Sheet1", "Sheet3", "Optimizer"]);
+
+    // Uncheck remaining sheets -> zero-sheet guard prevents xlsx.write
+    fireEvent.click(screen.getByLabelText(/Sheet1/i));
+    fireEvent.click(screen.getByLabelText(/Sheet3/i));
+    fireEvent.click(screen.getByLabelText(/Optimizer/i));
+    await act(async () => {
+      await ref.current.getFormData();
+    });
+    expect(mockXlsxWrite).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText("Please select at least one sheet to export.")
+    ).toBeInTheDocument();
+  });
+
+  test("syncs Impact and Optimizer sheet selection when results appear after mount without overriding user uncheck", async () => {
+    mockMachineState = {
+      ...mockMachineState,
+      impactResult: null,
+      optimizerResult: null,
+    };
+
+    const ref = createRef<any>();
+    const { rerender } = render(<SaveData ref={ref} />);
+    await waitFor(() => expect(ref.current).toBeTruthy());
+
+    const impactCheckbox = () => screen.getByLabelText(/Impact/i) as HTMLInputElement;
+    const optimizerCheckbox = () =>
+      screen.getByLabelText(/Optimizer/i) as HTMLInputElement;
+
+    expect(impactCheckbox()).toBeDisabled();
+    expect(impactCheckbox()).not.toBeChecked();
+    expect(optimizerCheckbox()).toBeDisabled();
+    expect(optimizerCheckbox()).not.toBeChecked();
+
+    // Impact appears after mount -> auto-checked
+    mockMachineState = {
+      ...mockMachineState,
+      impactResult: sampleImpactResult,
+    };
+    rerender(<SaveData ref={ref} />);
+
+    await waitFor(() => {
+      expect(impactCheckbox()).toBeEnabled();
+      expect(impactCheckbox()).toBeChecked();
+    });
+
+    // User explicitly unchecks Impact
+    fireEvent.click(impactCheckbox());
+    expect(impactCheckbox()).not.toBeChecked();
+
+    // Optimizer appears later -> auto-checked, while Impact stays unchecked
+    mockMachineState = {
+      ...mockMachineState,
+      optimizerResult: sampleOptimizerResult,
+    };
+    rerender(<SaveData ref={ref} />);
+
+    await waitFor(() => {
+      expect(optimizerCheckbox()).toBeEnabled();
+      expect(optimizerCheckbox()).toBeChecked();
+    });
+    expect(impactCheckbox()).not.toBeChecked();
   });
 });

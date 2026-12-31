@@ -8,6 +8,7 @@ import "../styles/Panel.css";
 import { set } from "idb-keyval";
 import { formatPropagationPath } from "../common/impact";
 import { safeGet } from "../common/safeObject";
+import { computeNodeScores } from "../common/scores";
 
 const Panel: FC<IPanelProps> = ({
   node,
@@ -18,6 +19,7 @@ const Panel: FC<IPanelProps> = ({
   impactLoading,
   impactError,
   blockedSeeds = [],
+  blockedSeedVectorsMap,
   onAddBlockedSeed,
   onRemoveBlockedSeed,
   onSimulateImpact,
@@ -29,6 +31,7 @@ const Panel: FC<IPanelProps> = ({
 
   const [isLoadingUniprot, setIsLoadingUniprot] = useState(false);
   const [isDrugDetailModalOpen, setIsDrugDetailModalOpen] = useState(false);
+  const scores = computeNodeScores(node);
 
   function getDrugComponent() {
     if (
@@ -136,12 +139,19 @@ const Panel: FC<IPanelProps> = ({
         <p className="paragraph-style">
           <span className="panel-container-span">Node Value:</span>
           {node?.size}
+          {node?.isActive === false && (
+            <span className="optimizer-badge optimizer-badge-nodrug" style={{ marginLeft: 8 }}>
+              Inactive (λ × value ≤ 0)
+            </span>
+          )}
+        </p>
+        <p className="paragraph-style">
+          <span className="panel-container-span">Protein Deviation Score:</span>
+          {scores.proteinDeviationScore ?? "N/A"}
         </p>
         <p className="paragraph-style">
           <span className="panel-container-span">Final Score:</span>
-          {node && Number.isFinite(node.linksWeights) && Number.isFinite(node.size)
-            ? Number(((node.linksWeights + Math.abs(node.size)) / 2).toFixed(3))
-            : "N/A"}
+          {scores.finalScore ?? "N/A"}
         </p>
         {node?.vectorValues && (
           <div className="paragraph-style">
@@ -261,6 +271,7 @@ const Panel: FC<IPanelProps> = ({
                 disabled={
                   Boolean(impactLoading) ||
                   !node ||
+                  node.isActive === false ||
                   (!onAddBlockedSeed && !onSimulateImpact)
                 }
                 onClick={() =>
@@ -286,18 +297,29 @@ const Panel: FC<IPanelProps> = ({
             </div>
             {blockedSeeds.length > 0 && (
               <div className="impact-seed-chips">
-                {blockedSeeds.map((seedId) => (
-                  <button
-                    key={seedId}
-                    type="button"
-                    className="impact-seed-chip"
-                    aria-label={`Remove blocked seed ${seedId}`}
-                    disabled={Boolean(impactLoading)}
-                    onClick={() => onRemoveBlockedSeed?.(seedId)}
-                  >
-                    {seedId} ×
-                  </button>
-                ))}
+                {blockedSeeds.map((seedId) => {
+                  const overlapVectors =
+                    safeGet(blockedSeedVectorsMap, seedId) ?? [];
+                  const hasMultiOverlap = overlapVectors.length >= 2;
+                  return (
+                    <button
+                      key={seedId}
+                      type="button"
+                      className={
+                        hasMultiOverlap
+                          ? "impact-seed-chip impact-seed-chip-overlap"
+                          : "impact-seed-chip"
+                      }
+                      aria-label={`Remove blocked seed ${seedId}`}
+                      disabled={Boolean(impactLoading)}
+                      onClick={() => onRemoveBlockedSeed?.(seedId)}
+                    >
+                      {hasMultiOverlap
+                        ? `${seedId} (${overlapVectors.length}v: ${overlapVectors.join(", ")}) ×`
+                        : `${seedId} ×`}
+                    </button>
+                  );
+                })}
               </div>
             )}
             {impactError && (
@@ -323,10 +345,20 @@ const Panel: FC<IPanelProps> = ({
                   <div className="impact-summary">
                     <p className="paragraph-style">
                       <span className="panel-container-span">
-                        Collapse Score:
+                        Collapse Score (%w):
                       </span>
                       {impactResult.collapseScore.toFixed(1)}%
                     </p>
+                    {impactResult.activeBlockedCount !== undefined && (
+                      <p className="paragraph-style">
+                        <span className="panel-container-span">
+                          Active Blocked:
+                        </span>
+                        {impactResult.activeBlockedCount} /{" "}
+                        {impactResult.totalActiveCount ?? 0} (
+                        {(impactResult.activeBlockedPct ?? 0).toFixed(1)}%)
+                      </p>
+                    )}
                     <p className="paragraph-style">
                       {impactResult.impactedWeight.toFixed(2)} /{" "}
                       {impactResult.totalActiveWeight.toFixed(2)} weight,{" "}

@@ -231,3 +231,16 @@ export function updateOptimizerResult(
     ...payload,
   };
 }
+
+export function updateLambdaSettings(
+  state: GlobalState,
+  payload: {
+    lambdaMode?: boolean;
+    lambdas?: { [vector: string]: number };
+  }
+): GlobalState {
+  return {
+    ...state,
+    ...payload,
+  };
+}

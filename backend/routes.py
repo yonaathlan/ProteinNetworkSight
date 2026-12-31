@@ -165,7 +165,24 @@ def cal_graph_data():
             raise ValueError("Invalid request payload structure")
         if len(proteins) > MAX_PROTEINS_PER_REQUEST:
             raise ValueError(f"proteins exceeds maximum allowed length of {MAX_PROTEINS_PER_REQUEST}")
-        clean_ids, id_to_nodes = clean_data(proteins, ids, string_names, values_map, thresh_pos, thresh_neg)
+        raw_lambda_mode = request_data.get("lambda_mode")
+        if raw_lambda_mode is None:
+            lambda_mode = False
+        elif not isinstance(raw_lambda_mode, bool):
+            raise ValueError("lambda_mode must be a boolean")
+        else:
+            lambda_mode = raw_lambda_mode
+        lambda_val = request_data.get("lambda")
+        clean_ids, id_to_nodes = clean_data(
+            proteins,
+            ids,
+            string_names,
+            values_map,
+            thresh_pos,
+            thresh_neg,
+            lambda_val=lambda_val,
+            lambda_mode=lambda_mode,
+        )
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -225,6 +242,13 @@ def superpose_graph_data():
 
     try:
         score_thresh_val = _parse_score_thresh(request_data.get("score_thresh"))
+        raw_lambda_mode = request_data.get("lambda_mode")
+        if raw_lambda_mode is None:
+            lambda_mode = False
+        elif not isinstance(raw_lambda_mode, bool):
+            raise ValueError("lambda_mode must be a boolean")
+        else:
+            lambda_mode = raw_lambda_mode
         validate_superpose_vectors(selected_vectors, vectors, raw_values)
         clean_ids, id_to_nodes = clean_superposed_data(
             proteins,
@@ -233,6 +257,7 @@ def superpose_graph_data():
             selected_vectors,
             vectors,
             raw_values,
+            lambda_mode=lambda_mode,
         )
     except (TypeError, ValueError, OverflowError) as exc:
         return jsonify({"error": str(exc)}), 400

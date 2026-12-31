@@ -726,4 +726,82 @@ describe("ResultS isolated cascade loading and error state", () => {
     fireEvent.click(screen.getByText("Include in Optimizer"));
     expect(onToggle).toHaveBeenCalledWith("MDM2");
   });
+
+  test("ResultS supports Lambda Mode toggle/input and guards inactive nodes from blocking", async () => {
+    mockGetGraphOfVector.mockResolvedValue({
+      missingNodes: [],
+      alternatives: [],
+      graphData: {
+        nodes: [
+          { id: "ACT", size: 2.0, isActive: true },
+          { id: "INACT", size: -1.0, isActive: false },
+        ],
+        links: [{ source: "ACT", target: "INACT", score: 0.9 }],
+        drugs: {},
+      },
+    });
+    mockSimulateImpact.mockResolvedValue({
+      seeds: ["ACT"],
+      params: { propagation_mode: "binary_hop", gamma: null, min_impact: null, max_hops: 1 },
+      collapseScore: 100,
+      impactedCount: 2,
+      activeBlockedCount: 1,
+      totalActiveCount: 1,
+      activeBlockedPct: 100,
+      totalActiveWeight: 3,
+      impactedWeight: 3,
+      hops: {},
+      impactedByNode: {},
+    });
+
+    render(<Result step={3} goNextStep={jest.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    });
+
+    // Attempting to block an inactive node is ignored
+    await act(async () => {
+      await capturedGraphProps.onAddBlockedSeed("INACT");
+    });
+    expect(capturedGraphProps.blockedSeeds).toEqual([]);
+    expect(mockSimulateImpact).not.toHaveBeenCalled();
+
+    // Preview Cascade filters out inactive nodes before running impact
+    await act(async () => {
+      await capturedGraphProps.onSimulateImpact(["ACT", "INACT"]);
+    });
+    expect(capturedGraphProps.blockedSeeds).toEqual(["ACT"]);
+    expect(mockSimulateImpact).toHaveBeenCalledWith(
+      expect.any(Object),
+      ["ACT"],
+      expect.any(Object),
+      expect.any(Object)
+    );
+
+    // Changing Lambda input auto-enables Lambda Mode and reloads graph with lambdaVal
+    const lambdaInput = screen.getByLabelText("Lambda for V1") as HTMLInputElement;
+    const lambdaCheckbox = screen.getByLabelText("Lambda Mode") as HTMLInputElement;
+    expect(lambdaCheckbox.checked).toBe(false);
+
+    await act(async () => {
+      fireEvent.change(lambdaInput, { target: { value: "-0.5" } });
+    });
+
+    await waitFor(() => {
+      expect(lambdaCheckbox.checked).toBe(true);
+      expect(mockGetGraphOfVector).toHaveBeenLastCalledWith(
+        "V1",
+        expect.anything(),
+        0.4,
+        false,
+        expect.any(Function),
+        expect.any(Function),
+        "none",
+        undefined,
+        true,
+        -0.5
+      );
+    });
+  });
 });

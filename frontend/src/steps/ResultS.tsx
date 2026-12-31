@@ -1,4 +1,4 @@
-import React, { FC, useCallback, useEffect, useRef, useState } from "react";
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GraphDataMem, ICustomGraphData } from "../@types/graphs";
 import { ImpactResponse, PropagationMode } from "../@types/impact";
 import { DroppedTargetReason, OptimizerModeResult, OptimizerResponse } from "../@types/optimizer";
@@ -10,6 +10,7 @@ import { useStateMachine } from "little-state-machine";
 import {
   updateImpactResult,
   updateIsLoading,
+  updateLambdaSettings,
   updateOptimizerResult,
   updateShowError,
   updateThresholds,
@@ -29,6 +30,41 @@ import { optimizeTargets } from "../common/optimizer";
 import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
 import { MAX_NODES_PER_GRAPH } from "../Constants";
 
+function cloneBlockedByVector(
+  source: Record<string, string[]>
+): Record<string, string[]> {
+  const next: Record<string, string[]> = Object.create(null);
+  for (const key of Object.keys(source)) {
+    if (isSafeKey(key)) {
+      safeSet(next, key, [...(source[key] ?? [])]);
+    }
+  }
+  return next;
+}
+
+function deriveBlockedSeeds(
+  byVector: Record<string, string[]>,
+  vectors: string[]
+): string[] {
+  if (vectors.length <= 1) {
+    const vec = vectors[0];
+    return vec && isSafeKey(vec) ? [...(safeGet(byVector, vec) ?? [])] : [];
+  }
+  const seen = new Set<string>();
+  const union: string[] = [];
+  for (const v of vectors) {
+    if (!isSafeKey(v)) continue;
+    const seeds = safeGet(byVector, v) ?? [];
+    for (const s of seeds) {
+      if (!seen.has(s)) {
+        seen.add(s);
+        union.push(s);
+      }
+    }
+  }
+  return union;
+}
+
 const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const { state, actions } = useStateMachine({
     updateIsLoading,
@@ -37,12 +73,33 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     updateTooManyModal,
     updateImpactResult,
     updateOptimizerResult,
+    updateLambdaSettings,
   });
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
 
   const [selectedVectors, setSelectedVectors] = useState<string[]>(() =>
     state.vectorsHeaders.length > 0 ? [state.vectorsHeaders[0]] : []
+  );
+  const selectedVectorsRef = useRef<string[]>(selectedVectors);
+  selectedVectorsRef.current = selectedVectors;
+
+  const [lambdaMode, setLambdaMode] = useState<boolean>(
+    () => state.lambdaMode ?? false
+  );
+  const [lambdas, setLambdas] = useState<Record<string, number>>(() => {
+    const init: Record<string, number> = Object.create(null);
+    if (state.lambdas && typeof state.lambdas === "object") {
+      for (const k of Object.keys(state.lambdas)) {
+        if (isSafeKey(k) && Number.isFinite(state.lambdas[k])) {
+          safeSet(init, k, state.lambdas[k]);
+        }
+      }
+    }
+    return init;
+  });
+  const [lambdaDrafts, setLambdaDrafts] = useState<Record<string, string>>(
+    () => Object.create(null)
   );
   const [superposeMode, setSuperposeMode] = useState<boolean>(false);
   const [editingVector, setEditingVector] = useState<string>(
@@ -78,9 +135,34 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const [impactResult, setImpactResult] = useState<ImpactResponse | null>(null);
   const [impactLoading, setImpactLoading] = useState<boolean>(false);
   const [impactError, setImpactError] = useState<string | null>(null);
-  const [blockedSeeds, setBlockedSeeds] = useState<string[]>([]);
-  const blockedSeedsRef = useRef<string[]>(blockedSeeds);
-  blockedSeedsRef.current = blockedSeeds;
+  const [blockedSeedsByVector, setBlockedSeedsByVector] = useState<
+    Record<string, string[]>
+  >(() => Object.create(null));
+  const blockedSeedsByVectorRef = useRef<Record<string, string[]>>(
+    blockedSeedsByVector
+  );
+  blockedSeedsByVectorRef.current = blockedSeedsByVector;
+  const blockedSeeds = useMemo(
+    () => deriveBlockedSeeds(blockedSeedsByVector, selectedVectors),
+    [blockedSeedsByVector, selectedVectors]
+  );
+  const blockedSeedVectorsMap = useMemo(() => {
+    const map: Record<string, string[]> = Object.create(null);
+    for (const v of selectedVectors) {
+      if (!isSafeKey(v)) continue;
+      const seeds = safeGet(blockedSeedsByVector, v) ?? [];
+      for (const s of seeds) {
+        if (!isSafeKey(s)) continue;
+        const existing = safeGet(map, s);
+        if (existing) {
+          if (!existing.includes(v)) existing.push(v);
+        } else {
+          safeSet(map, s, [v]);
+        }
+      }
+    }
+    return map;
+  }, [blockedSeedsByVector, selectedVectors]);
   const impactAbortRef = useRef<AbortController | null>(null);
   const impactRequestSeqRef = useRef<number>(0);
 
@@ -114,19 +196,29 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const activeKeyRef = useRef<string>(activeKey);
   activeKeyRef.current = activeKey;
 
-  const handleClearImpact = useCallback(() => {
+  const clearTransientImpact = useCallback(() => {
     if (impactAbortRef.current) {
       impactAbortRef.current.abort();
       impactAbortRef.current = null;
     }
     impactRequestSeqRef.current += 1;
-    blockedSeedsRef.current = [];
-    setBlockedSeeds([]);
     setImpactResult(null);
     setImpactLoading(false);
     setImpactError(null);
     actionsRef.current.updateImpactResult({ impactResult: null });
   }, []);
+
+  const handleClearImpact = useCallback(() => {
+    const nextByVec = cloneBlockedByVector(blockedSeedsByVectorRef.current);
+    for (const v of selectedVectorsRef.current) {
+      if (isSafeKey(v)) {
+        safeSet(nextByVec, v, []);
+      }
+    }
+    blockedSeedsByVectorRef.current = nextByVec;
+    setBlockedSeedsByVector(nextByVec);
+    clearTransientImpact();
+  }, [clearTransientImpact]);
 
   const handleClearOptimizer = useCallback((resetExcluded = false) => {
     if (optimizerAbortRef.current) {
@@ -194,7 +286,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   useEffect(() => {
     if (selectedVectors.length === 0) return;
     getGraphData(selectedVectors);
-  }, [selectedVectors, state.thresholds, state.scoreThreshold]);
+  }, [selectedVectors, state.thresholds, state.scoreThreshold, lambdaMode, lambdas]);
 
   const handleError = (err: string) => {
     console.log("error in makePostRequest", err);
@@ -202,11 +294,61 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     actions.updateIsLoading({ isLoading: false });
   };
 
+  const applyLoadedGraphAndSyncImpact = (
+    loadedGraphData: ICustomGraphData,
+    vectors: string[]
+  ) => {
+    graphDataRef.current = loadedGraphData;
+    setGraphData(loadedGraphData);
+    actions.updateIsLoading({ isLoading: false });
+
+    const activeNodeById = new Map<string, ICustomGraphData["nodes"][number]>();
+    for (const node of loadedGraphData.nodes ?? []) {
+      if (node.isActive !== false) {
+        activeNodeById.set(node.id, node);
+      }
+    }
+
+    const prevByVec = blockedSeedsByVectorRef.current;
+    let prunedAny = false;
+    const nextByVec = cloneBlockedByVector(prevByVec);
+    for (const v of vectors) {
+      if (!isSafeKey(v)) continue;
+      const prevSeeds = safeGet(prevByVec, v) ?? [];
+      const filteredSeeds = prevSeeds.filter((id) => {
+        const node = activeNodeById.get(id);
+        if (!node) return false;
+        if (vectors.length > 1 && node.vectorValues) {
+          const entry = safeGet(node.vectorValues, v);
+          return Boolean(entry) && entry?.isActive !== false;
+        }
+        return true;
+      });
+      if (filteredSeeds.length !== prevSeeds.length) {
+        prunedAny = true;
+        safeSet(nextByVec, v, filteredSeeds);
+      }
+    }
+
+    if (prunedAny) {
+      blockedSeedsByVectorRef.current = nextByVec;
+      setBlockedSeedsByVector(nextByVec);
+    }
+
+    const activeViewSeeds = deriveBlockedSeeds(
+      prunedAny ? nextByVec : prevByVec,
+      vectors
+    ).filter((id) => activeNodeById.has(id));
+    if (activeViewSeeds.length > 0) {
+      runImpactSimulation(activeViewSeeds, loadedGraphData);
+    }
+  };
+
   const getGraphData = (vectors: string[]) => {
     const targetKey = getSuperpositionKey(vectors);
     if (!targetKey) return;
 
-    handleClearImpact();
+    clearTransientImpact();
     handleClearOptimizer(true);
     latestRequestKeyRef.current = targetKey;
     setError(false);
@@ -224,8 +366,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           console.error("Failed to update cached graph in IndexedDB:", idbErr);
         }
         if (latestRequestKeyRef.current !== targetKey) return;
-        setGraphData(tempGraphData);
-        actions.updateIsLoading({ isLoading: false });
+        applyLoadedGraphAndSyncImpact(tempGraphData, vectors);
       } catch (err) {
         if (latestRequestKeyRef.current !== targetKey) return;
         handleError(err instanceof Error ? err.message : String(err));
@@ -233,6 +374,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     };
 
     const ignoreMissing = (safeGet(state.tooManyModal, targetKey) ?? 0) < 0;
+    const singleLambda = safeGet(lambdas, vectors[0]) ?? 1.0;
 
     const promise =
       vectors.length === 1
@@ -244,7 +386,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
             handleJsonGraphData,
             handleError,
             safeGet(state.normalization, vectors[0]) ?? "none",
-            safeGet(state.normalizationParams, vectors[0])
+            safeGet(state.normalizationParams, vectors[0]),
+            lambdaMode,
+            singleLambda
           )
         : getSuperposedGraph(
             vectors,
@@ -254,7 +398,9 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
             state.scoreThreshold,
             ignoreMissing,
             handleJsonGraphData,
-            handleError
+            handleError,
+            lambdaMode,
+            lambdas
           );
 
     promise.then((res) => {
@@ -279,8 +425,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
       setAlternativeNames(res.alternatives);
 
       if (res.graphData) {
-        setGraphData(res.graphData);
-        actions.updateIsLoading({ isLoading: false });
+        applyLoadedGraphAndSyncImpact(res.graphData, vectors);
       }
     }).catch((err) => {
       console.error("Failed to load graph data:", err);
@@ -364,68 +509,100 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     [handleRunOptimizer]
   );
 
-  const runImpactSimulation = useCallback(async (seeds: string[]) => {
-    if (seeds.length === 0) return;
+  const runImpactSimulation = useCallback(
+    async (seeds: string[], overrideGraphData?: ICustomGraphData) => {
+      if (seeds.length === 0) return;
 
-    if (impactAbortRef.current) {
-      impactAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    impactAbortRef.current = controller;
-    const seq = ++impactRequestSeqRef.current;
-    const graphKey = activeKeyRef.current;
+      if (impactAbortRef.current) {
+        impactAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      impactAbortRef.current = controller;
+      const seq = ++impactRequestSeqRef.current;
+      const graphKey = activeKeyRef.current;
 
-    setImpactLoading(true);
-    setImpactError(null);
+      setImpactLoading(true);
+      setImpactError(null);
 
-    try {
-      const res = await simulateImpact(
-        graphDataRef.current,
-        seeds,
-        {
-          propagation_mode: propagationModeRef.current,
-          max_hops: maxHopsRef.current,
-        },
-        controller.signal
-      );
-      if (
-        controller.signal.aborted ||
-        impactRequestSeqRef.current !== seq ||
-        latestRequestKeyRef.current !== graphKey
-      ) {
-        return;
+      try {
+        const res = await simulateImpact(
+          overrideGraphData ?? graphDataRef.current,
+          seeds,
+          {
+            propagation_mode: propagationModeRef.current,
+            max_hops: maxHopsRef.current,
+          },
+          controller.signal
+        );
+        if (
+          controller.signal.aborted ||
+          impactRequestSeqRef.current !== seq ||
+          latestRequestKeyRef.current !== graphKey
+        ) {
+          return;
+        }
+        setImpactResult(res);
+        actionsRef.current.updateImpactResult({ impactResult: res });
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
+        }
+        if (
+          impactRequestSeqRef.current !== seq ||
+          latestRequestKeyRef.current !== graphKey
+        ) {
+          return;
+        }
+        setImpactError(
+          err instanceof Error ? err.message : "Failed to simulate impact"
+        );
+      } finally {
+        if (impactRequestSeqRef.current === seq) {
+          setImpactLoading(false);
+        }
       }
-      setImpactResult(res);
-      actionsRef.current.updateImpactResult({ impactResult: res });
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        (err instanceof Error && err.name === "AbortError")
-      ) {
-        return;
-      }
-      if (
-        impactRequestSeqRef.current !== seq ||
-        latestRequestKeyRef.current !== graphKey
-      ) {
-        return;
-      }
-      setImpactError(
-        err instanceof Error ? err.message : "Failed to simulate impact"
-      );
-    } finally {
-      if (impactRequestSeqRef.current === seq) {
-        setImpactLoading(false);
-      }
-    }
-  }, []);
+    },
+    []
+  );
 
   const handleAddBlockedSeed = useCallback(
     (nodeId: string) => {
-      const prev = blockedSeedsRef.current;
-      const nextSeeds = prev.includes(nodeId) ? prev : [...prev, nodeId];
-      blockedSeedsRef.current = nextSeeds;
-      setBlockedSeeds(nextSeeds);
+      const matched = graphDataRef.current.nodes.find((n) => n.id === nodeId);
+      if (matched && matched.isActive === false) return;
+
+      const vectors = selectedVectorsRef.current;
+      const nextByVec = cloneBlockedByVector(blockedSeedsByVectorRef.current);
+
+      if (vectors.length <= 1) {
+        const activeVec = vectors[0];
+        if (activeVec && isSafeKey(activeVec)) {
+          const prevList = safeGet(nextByVec, activeVec) ?? [];
+          if (!prevList.includes(nodeId)) {
+            safeSet(nextByVec, activeVec, [...prevList, nodeId]);
+          }
+        }
+      } else {
+        const targetVectors = matched?.vectorValues
+          ? vectors.filter((v) => {
+              const entry = safeGet(matched.vectorValues, v);
+              return Boolean(entry) && entry?.isActive !== false;
+            })
+          : vectors;
+        for (const v of targetVectors) {
+          if (!isSafeKey(v)) continue;
+          const prevList = safeGet(nextByVec, v) ?? [];
+          if (!prevList.includes(nodeId)) {
+            safeSet(nextByVec, v, [...prevList, nodeId]);
+          }
+        }
+      }
+
+      blockedSeedsByVectorRef.current = nextByVec;
+      setBlockedSeedsByVector(nextByVec);
+      const nextSeeds = deriveBlockedSeeds(nextByVec, vectors);
       return runImpactSimulation(nextSeeds);
     },
     [runImpactSimulation]
@@ -433,25 +610,78 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
 
   const handleRemoveBlockedSeed = useCallback(
     (nodeId: string) => {
-      const nextSeeds = blockedSeedsRef.current.filter((id) => id !== nodeId);
+      const vectors = selectedVectorsRef.current;
+      const nextByVec = cloneBlockedByVector(blockedSeedsByVectorRef.current);
+      for (const v of vectors) {
+        if (!isSafeKey(v)) continue;
+        const prevList = safeGet(nextByVec, v) ?? [];
+        safeSet(
+          nextByVec,
+          v,
+          prevList.filter((id) => id !== nodeId)
+        );
+      }
+
+      blockedSeedsByVectorRef.current = nextByVec;
+      setBlockedSeedsByVector(nextByVec);
+      const nextSeeds = deriveBlockedSeeds(nextByVec, vectors);
       if (nextSeeds.length === 0) {
-        handleClearImpact();
+        clearTransientImpact();
         return;
       }
-      blockedSeedsRef.current = nextSeeds;
-      setBlockedSeeds(nextSeeds);
       return runImpactSimulation(nextSeeds);
     },
-    [handleClearImpact, runImpactSimulation]
+    [clearTransientImpact, runImpactSimulation]
   );
 
   const handleSimulateImpact = useCallback(
     (seedOrSeeds: string | string[]) => {
       if (Array.isArray(seedOrSeeds)) {
-        const nextSeeds = Array.from(new Set(seedOrSeeds));
+        const inactiveSet = new Set(
+          graphDataRef.current.nodes
+            .filter((n) => n.isActive === false)
+            .map((n) => n.id)
+        );
+        const nextSeeds = Array.from(new Set(seedOrSeeds)).filter(
+          (id) => !inactiveSet.has(id)
+        );
         if (nextSeeds.length === 0) return;
-        blockedSeedsRef.current = nextSeeds;
-        setBlockedSeeds(nextSeeds);
+
+        const vectors = selectedVectorsRef.current;
+        const nextByVec = cloneBlockedByVector(blockedSeedsByVectorRef.current);
+        for (const v of vectors) {
+          if (isSafeKey(v)) {
+            safeSet(nextByVec, v, []);
+          }
+        }
+        if (vectors.length <= 1) {
+          const activeVec = vectors[0];
+          if (activeVec && isSafeKey(activeVec)) {
+            safeSet(nextByVec, activeVec, [...nextSeeds]);
+          }
+        } else {
+          for (const seedId of nextSeeds) {
+            const matched = graphDataRef.current.nodes.find(
+              (n) => n.id === seedId
+            );
+            const targetVectors = matched?.vectorValues
+              ? vectors.filter((v) => {
+                  const entry = safeGet(matched.vectorValues, v);
+                  return Boolean(entry) && entry?.isActive !== false;
+                })
+              : vectors;
+            for (const v of targetVectors) {
+              if (!isSafeKey(v)) continue;
+              const prevList = safeGet(nextByVec, v) ?? [];
+              if (!prevList.includes(seedId)) {
+                safeSet(nextByVec, v, [...prevList, seedId]);
+              }
+            }
+          }
+        }
+
+        blockedSeedsByVectorRef.current = nextByVec;
+        setBlockedSeedsByVector(nextByVec);
         return runImpactSimulation(nextSeeds);
       }
       return handleAddBlockedSeed(seedOrSeeds);
@@ -498,6 +728,58 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   const setOpenTableWrapper = (open: boolean) => {
     currGraphRef.current?.stopLayout();
     setOpenTable(open);
+  };
+
+  const handleToggleLambdaMode = (checked: boolean) => {
+    currGraphRef.current?.stopLayout();
+    setLambdaMode(checked);
+    actionsRef.current.updateLambdaSettings?.({
+      lambdaMode: checked,
+      lambdas,
+    });
+  };
+
+  const handleLambdaInputChange = (vec: string, rawValue: string) => {
+    if (!isSafeKey(vec)) return;
+    setLambdaDrafts((prev) => {
+      const next: Record<string, string> = Object.create(null);
+      for (const k of Object.keys(prev)) {
+        if (isSafeKey(k)) safeSet(next, k, prev[k]);
+      }
+      safeSet(next, vec, rawValue);
+      return next;
+    });
+
+    if (rawValue.trim() === "") return;
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) return;
+
+    currGraphRef.current?.stopLayout();
+    const nextLambdas: Record<string, number> = Object.create(null);
+    for (const k of Object.keys(lambdas)) {
+      if (isSafeKey(k)) safeSet(nextLambdas, k, lambdas[k]);
+    }
+    safeSet(nextLambdas, vec, parsed);
+    const nextMode = parsed !== 1.0 ? true : lambdaMode;
+    setLambdas(nextLambdas);
+    if (nextMode !== lambdaMode) {
+      setLambdaMode(nextMode);
+    }
+    actionsRef.current.updateLambdaSettings?.({
+      lambdaMode: nextMode,
+      lambdas: nextLambdas,
+    });
+  };
+
+  const handleLambdaInputBlur = (vec: string) => {
+    if (!isSafeKey(vec)) return;
+    setLambdaDrafts((prev) => {
+      const next: Record<string, string> = Object.create(null);
+      for (const k of Object.keys(prev)) {
+        if (isSafeKey(k) && k !== vec) safeSet(next, k, prev[k]);
+      }
+      return next;
+    });
   };
 
   const setThresholdsWrapper = (nextThresholds: threshMap) => {
@@ -554,6 +836,50 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                 setUnanimousLayout((prev) => !prev)
               }
             />
+          </div>
+          <div
+            className="lambda-control-bar"
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: "12px",
+              padding: "6px 12px",
+              background: "#f8fafc",
+              borderBottom: "1px solid #e2e8f0",
+              fontSize: "13px",
+            }}
+          >
+            <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                aria-label="Lambda Mode"
+                checked={lambdaMode}
+                onChange={(e) => handleToggleLambdaMode(e.target.checked)}
+              />
+              <span>Lambda Mode</span>
+            </label>
+            {selectedVectors.filter(isSafeKey).map((vec) => {
+              const draft = safeGet(lambdaDrafts, vec);
+              const val = safeGet(lambdas, vec) ?? 1.0;
+              return (
+                <label
+                  key={vec}
+                  style={{ display: "flex", alignItems: "center", gap: "4px" }}
+                >
+                  <span>λ ({vec}):</span>
+                  <input
+                    type="number"
+                    step="any"
+                    aria-label={`Lambda for ${vec}`}
+                    style={{ width: "76px", padding: "2px 6px" }}
+                    value={draft !== undefined ? draft : String(val)}
+                    onChange={(e) => handleLambdaInputChange(vec, e.target.value)}
+                    onBlur={() => handleLambdaInputBlur(vec)}
+                  />
+                </label>
+              );
+            })}
           </div>
           <div className="optimizer-drawer">
             <div className="optimizer-drawer-header">
@@ -710,9 +1036,16 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                             </button>
                           </div>
                           <p className="optimizer-stats">
-                            Collapse:{" "}
+                            Collapse (%w):{" "}
                             <strong>{mode.collapseScore.toFixed(1)}%</strong> |{" "}
-                            Targets: <strong>{mode.targetCount}</strong> |{" "}
+                            Active Blocked:{" "}
+                            <strong>
+                              {mode.activeBlockedCount ?? 0}/
+                              {optimizerResult.activeNodeCount ??
+                                optimizerResult.nodeCount}{" "}
+                              ({(mode.activeBlockedPct ?? 0).toFixed(1)}%)
+                            </strong>{" "}
+                            | Targets: <strong>{mode.targetCount}</strong> |{" "}
                             Impacted: <strong>{mode.impactedCount}</strong>
                           </p>
                           {mode.targets.length === 0 ? (
@@ -822,6 +1155,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
                 impactLoading={impactLoading}
                 impactError={impactError}
                 blockedSeeds={blockedSeeds}
+                blockedSeedVectorsMap={blockedSeedVectorsMap}
                 onAddBlockedSeed={handleAddBlockedSeed}
                 onRemoveBlockedSeed={handleRemoveBlockedSeed}
                 onSimulateImpact={handleSimulateImpact}

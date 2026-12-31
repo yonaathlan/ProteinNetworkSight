@@ -718,7 +718,7 @@ describe("Branch B Frontend Bug Reproductions (BUG-15, BUG-16, BUG-17, BUG-18, B
         initial &&
         typeof initial === "object" &&
         initial.name === "circle" &&
-        initial.padding === 30
+        initial.padding === 50
       ) {
         capturedSetLayout = result[1];
       }

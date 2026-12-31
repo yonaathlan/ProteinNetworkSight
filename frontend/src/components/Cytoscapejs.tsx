@@ -422,6 +422,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       impactLoading,
       impactError,
       blockedSeeds = [],
+      blockedSeedVectorsMap,
       onAddBlockedSeed,
       onRemoveBlockedSeed,
       onSimulateImpact,
@@ -517,6 +518,15 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       },
       ...CASCADE_STYLES,
       ...OPTIMIZER_STYLES,
+      {
+        selector: ".node-inactive",
+        style: {
+          opacity: 0.55,
+          "background-color": "#9ca3af",
+          "border-color": "#6b7280",
+          "text-opacity": 0.75,
+        },
+      },
     ]);
 
     const myStyleRef = useRef<CytoscapeStyle[]>(myStyle);
@@ -579,11 +589,11 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     const [layout, setLayout] = useState<any>({
       name: supportedSettings.layouts.CIRCLE,
       fit: true,
-      padding: 30,
+      padding: 50,
       avoidOverlap: true,
-      avoidOverlapPadding: 50 * curNodeSize,
+      avoidOverlapPadding: 80 * curNodeSize,
       nodeDimensionsIncludeLabels: false,
-      condense: true,
+      condense: false,
       animate: false,
       positions: false,
       stop: async function () {
@@ -732,18 +742,20 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
 
       nodes.forEach((node) => {
         const baseSize = baseSizes.get(node.id) ?? 48;
+        const isActive = node.isActive !== false;
         const pieData = buildSeparatedPieAndBorderData(
           node,
           activeColors.pos,
           activeColors.neg
         );
         const positive = isNodePositive(node);
-        const nodeColor =
-          node.signConsensus === "mixed"
-            ? "#f9931f"
-            : positive
-            ? activeColors.pos
-            : activeColors.neg;
+        const nodeColor = !isActive
+          ? "#9ca3af"
+          : node.signConsensus === "mixed"
+          ? "#f9931f"
+          : positive
+          ? activeColors.pos
+          : activeColors.neg;
         elementsList.push({
           data: {
             id: node.id,
@@ -752,6 +764,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
             baseSize,
             size: baseSize * sizeMultiplier,
             positive,
+            isActive,
             linksWeights:
               node.linksWeights === undefined ? 0 : node.linksWeights,
             vectorValues: node.vectorValues,
@@ -760,6 +773,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
             signConsensus: node.signConsensus,
             ...pieData,
           },
+          classes: isActive ? undefined : "node-inactive",
         });
       });
     };
@@ -884,7 +898,13 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
               resolveUnanimousPositions(
                 graphDataRef.current.nodes,
                 graphDataRef.current.links,
-                saved?.positions ?? {}
+                saved?.positions ?? {},
+                {
+                  minNodeSpacing: Math.max(
+                    120,
+                    Math.round(90 * curNodeSizeRef.current)
+                  ),
+                }
               );
             if (hadExisting) {
               const shouldFit = !unanimousHasFitted;
@@ -1227,12 +1247,16 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
             activeVectors: node.data("activeVectors"),
             overlapCount: node.data("overlapCount"),
             signConsensus: node.data("signConsensus"),
+            isActive: node.data("isActive"),
           } as ICustomNode,
           nextColors.pos,
           nextColors.neg
         );
         node.data(pieData);
 
+        if (node.data("isActive") === false) {
+          return;
+        }
         if (node.data("signConsensus") === "mixed") {
           node.data("color", "#f9931f");
         } else if (
@@ -1249,6 +1273,10 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         node.data("size", (node.data("baseSize") ?? 48) * size);
       });
       setCurNodeSize(size);
+      setLayout((prev: any) => ({
+        ...prev,
+        avoidOverlapPadding: 80 * size,
+      }));
     };
 
     const applyOpacity = (op: SupportedOpacity) => {
@@ -1394,6 +1422,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
                 impactLoading={impactLoading}
                 impactError={impactError}
                 blockedSeeds={blockedSeeds}
+                blockedSeedVectorsMap={blockedSeedVectorsMap}
                 onAddBlockedSeed={onAddBlockedSeed}
                 onRemoveBlockedSeed={onRemoveBlockedSeed}
                 onSimulateImpact={onSimulateImpact}

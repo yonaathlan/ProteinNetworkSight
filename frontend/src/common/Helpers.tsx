@@ -29,9 +29,22 @@ export const isGraphMemValuesValid = (
   memScoreThreshold?: number,
   selectedScoreThreshold?: number,
   memNormalizationParams?: NormalizationParamsSignature,
-  selectedNormalizationParams?: NormalizationParamsSignature
+  selectedNormalizationParams?: NormalizationParamsSignature,
+  memLambdaMode?: boolean,
+  selectedLambdaMode?: boolean,
+  memLambdaVal?: number,
+  selectedLambdaVal?: number,
+  memCacheVersion?: number,
+  expectedCacheVersion?: number
 ): boolean => {
   if (!graphData || !memThresholds) return false;
+  if (
+    expectedCacheVersion !== undefined &&
+    memCacheVersion !== undefined &&
+    memCacheVersion !== expectedCacheVersion
+  ) {
+    return false;
+  }
   if (
     memThresholds.pos !== selectedThresholds.pos ||
     memThresholds.neg !== selectedThresholds.neg
@@ -52,6 +65,30 @@ export const isGraphMemValuesValid = (
     )
   ) {
     return false;
+  }
+  if (selectedLambdaMode !== undefined) {
+    if (Boolean(memLambdaMode) !== selectedLambdaMode) {
+      return false;
+    }
+    if (selectedLambdaMode) {
+      if (
+        expectedCacheVersion !== undefined &&
+        memCacheVersion !== expectedCacheVersion
+      ) {
+        return false;
+      }
+      const memLam =
+        memLambdaVal !== undefined && Number.isFinite(memLambdaVal)
+          ? memLambdaVal
+          : 1.0;
+      const selLam =
+        selectedLambdaVal !== undefined && Number.isFinite(selectedLambdaVal)
+          ? selectedLambdaVal
+          : 1.0;
+      if (memLam !== selLam) {
+        return false;
+      }
+    }
   }
 
   for (const missingNode of missingNodes) {
@@ -76,8 +113,11 @@ export async function getGraphOfVector(
   handleData: (jsonString: string) => void,
   handleError?: (error: string) => void,
   normalization: NormalizationMethod = "none",
-  normalizationParams?: NormalizationParams
+  normalizationParams?: NormalizationParams,
+  lambdaMode: boolean = false,
+  lambdaVal: number = 1.0
 ): Promise<GraphDataMem | number> {
+  const effectiveLambda = Number.isFinite(lambdaVal) ? lambdaVal : 1.0;
   const [val, namesStringMap, suggestionsObj] = await getMany([
     header + "_graph",
     "namesStringMap",
@@ -100,7 +140,13 @@ export async function getGraphOfVector(
       val.scoreThreshold,
       scoreThreshold,
       val.normalizationParams,
-      selectedNormSig
+      selectedNormSig,
+      val.lambdaMode,
+      lambdaMode,
+      val.lambdaVal,
+      effectiveLambda,
+      val.cacheVersion,
+      2
     )
   ) {
     return {
@@ -182,6 +228,9 @@ export async function getGraphOfVector(
       scoreThreshold,
       normalization,
       normalizationParams: selectedNormSig,
+      lambdaMode,
+      lambdaVal: effectiveLambda,
+      cacheVersion: 2,
       missingNodes: missing,
       alternatives,
     });
@@ -190,7 +239,17 @@ export async function getGraphOfVector(
     return { graphData: null, missingNodes: missing, alternatives };
   }
 
-  const body = {
+  const body: {
+    values_map: { [key: string]: number };
+    thresh_pos: number;
+    thresh_neg: number;
+    score_thresh: number;
+    proteins: string[];
+    ids: number[];
+    string_names: string[];
+    lambda_mode: boolean;
+    lambda?: number;
+  } = {
     values_map: clean_values_map,
     thresh_pos: thresholds.pos,
     thresh_neg: thresholds.neg,
@@ -198,7 +257,11 @@ export async function getGraphOfVector(
     proteins,
     ids: idsList,
     string_names: stringNames,
+    lambda_mode: lambdaMode,
   };
+  if (lambdaMode) {
+    body.lambda = effectiveLambda;
+  }
 
   makePostRequest(JSON.stringify(body), "graphs", handleData, handleError);
   return { graphData: null, missingNodes: missing, alternatives };
@@ -212,7 +275,9 @@ export async function getSuperposedGraph(
   scoreThreshold: number,
   ignoreMissing: boolean,
   handleData: (jsonString: string) => void,
-  handleError?: (error: string) => void
+  handleError?: (error: string) => void,
+  lambdaMode: boolean = false,
+  lambdasMap: { [vector: string]: number } = {}
 ): Promise<GraphDataMem | number> {
   const uniqueVectors = Array.from(new Set(vectors)).filter(isSafeKey);
   const cacheKey = getSuperpositionKey(uniqueVectors);
@@ -237,7 +302,15 @@ export async function getSuperposedGraph(
 
   const isCachedValid = (): boolean => {
     if (!cachedVal || !cachedVal.graphData) return false;
+    if (
+      cachedVal.cacheVersion !== undefined &&
+      cachedVal.cacheVersion !== 2
+    ) {
+      return false;
+    }
+    if (lambdaMode && cachedVal.cacheVersion !== 2) return false;
     if (cachedVal.scoreThreshold !== scoreThreshold) return false;
+    if (Boolean(cachedVal.lambdaMode) !== lambdaMode) return false;
     if (Object.keys(cachedVal.thresholds ?? {}).length !== uniqueVectors.length) {
       return false;
     }
@@ -270,6 +343,24 @@ export async function getSuperposedGraph(
         )
       ) {
         return false;
+      }
+      if (lambdaMode) {
+        const rawSelLam = safeGet(lambdasMap, v);
+        const selLam =
+          rawSelLam !== undefined && Number.isFinite(rawSelLam)
+            ? rawSelLam
+            : 1.0;
+        const rawMemLam = safeGet(
+          cachedVal.lambdas as Record<string, number> | undefined,
+          v
+        );
+        const memLam =
+          rawMemLam !== undefined && Number.isFinite(rawMemLam)
+            ? rawMemLam
+            : 1.0;
+        if (memLam !== selLam) {
+          return false;
+        }
       }
     }
     const nameMap = initialNameMap as INamesStringMap;
@@ -365,24 +456,38 @@ export async function getSuperposedGraph(
       values_map: { [orgName: string]: number };
       thresh_pos: number;
       thresh_neg: number;
+      lambda?: number;
     };
   } = Object.create(null);
   const rawValuesPayload: { [v: string]: { [orgName: string]: number } } =
     Object.create(null);
   const cachedThresholds: { [v: string]: threshMap } = Object.create(null);
   const cachedNorms: { [v: string]: NormalizationMethod } = Object.create(null);
+  const cachedLambdas: { [v: string]: number } = Object.create(null);
 
   for (const v of uniqueVectors) {
     const vThresh = safeGet(thresholdsMap, v);
     if (!vThresh) continue;
-    safeSet(vectorsPayload, v, {
+    const rawLam = safeGet(lambdasMap, v);
+    const effLam = rawLam !== undefined && Number.isFinite(rawLam) ? rawLam : 1.0;
+    const vecEntry: {
+      values_map: { [orgName: string]: number };
+      thresh_pos: number;
+      thresh_neg: number;
+      lambda?: number;
+    } = {
       values_map: Object.create(null),
       thresh_pos: vThresh.pos,
       thresh_neg: vThresh.neg,
-    });
+    };
+    if (lambdaMode) {
+      vecEntry.lambda = effLam;
+    }
+    safeSet(vectorsPayload, v, vecEntry);
     safeSet(rawValuesPayload, v, Object.create(null));
     safeSet(cachedThresholds, v, { ...vThresh });
     safeSet(cachedNorms, v, safeGet(normalizationMap, v) ?? "none");
+    safeSet(cachedLambdas, v, effLam);
   }
 
   passingByProtein.forEach((entry, orgName) => {
@@ -441,6 +546,9 @@ export async function getSuperposedGraph(
       scoreThreshold,
       normalization: cachedNorms,
       normalizationParams: selectedNormSigs,
+      lambdaMode,
+      lambdas: cachedLambdas,
+      cacheVersion: 2,
       missingNodes: missing,
       alternatives,
     });
@@ -454,6 +562,7 @@ export async function getSuperposedGraph(
     vectors: vectorsPayload,
     raw_values: rawValuesPayload,
     score_thresh: scoreThreshold,
+    lambda_mode: lambdaMode,
     proteins,
     ids: idsList,
     string_names: stringNames,

@@ -799,7 +799,7 @@ describe("BUG-32: Table", () => {
     }
   });
 
-  test("computes Final Score as |size|/2 for isolated nodes with linksWeights === 0 and non-zero size", () => {
+  test("computes signed Final Score as size/2 and Protein Deviation Score as |size|/2 for isolated nodes with linksWeights === 0 and non-zero size", () => {
     const graphData: ICustomGraphData = {
       nodes: [
         {
@@ -820,7 +820,10 @@ describe("BUG-32: Table", () => {
     render(<TableComponent data={graphData} clickedVector="VecA" />);
 
     expect(mockLatestAgGridProps.rowData).toHaveLength(1);
-    expect(mockLatestAgGridProps.rowData[0]["Final Score"]).toBe(0.4);
+    expect(mockLatestAgGridProps.rowData[0]["Final Score"]).toBe(-0.4);
+    expect(mockLatestAgGridProps.rowData[0]["Protein Deviation Score"]).toBe(
+      0.4
+    );
   });
 });
 

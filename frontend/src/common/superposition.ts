@@ -95,6 +95,11 @@ export function buildNodePieAndBorderData(
     activeVectors.length === 0 ||
     !vectorValues
   ) {
+    if (node.isActive === false) {
+      data.borderWidth = 2;
+      data.borderStyle = "dashed";
+      data.borderColor = "#6b7280";
+    }
     return data;
   }
 
@@ -112,9 +117,15 @@ export function buildNodePieAndBorderData(
 
   const k = orderedVectors.length;
   if (k === 1) {
-    data.borderWidth = 1;
-    data.borderStyle = "solid";
-    data.borderColor = "#ffffff";
+    if (node.isActive === false) {
+      data.borderWidth = 2;
+      data.borderStyle = "dashed";
+      data.borderColor = "#6b7280";
+    } else {
+      data.borderWidth = 1;
+      data.borderStyle = "solid";
+      data.borderColor = "#ffffff";
+    }
     return data;
   }
 
@@ -123,13 +134,22 @@ export function buildNodePieAndBorderData(
   for (let i = 0; i < k; i++) {
     const vec = orderedVectors[i];
     const entry = safeGet(vectorValues, vec);
-    const sliceColor = entry && entry.sign < 0 ? negColor : posColor;
+    const sliceColor =
+      entry?.isActive === false
+        ? "#9ca3af"
+        : entry && entry.sign < 0
+        ? negColor
+        : posColor;
     data[`pie${i + 1}Size`] = sliceSize;
     data[`pie${i + 1}Color`] = sliceColor;
   }
 
   const overlapCount = node.overlapCount ?? k;
-  if (node.signConsensus === "mixed") {
+  if (node.isActive === false) {
+    data.borderWidth = 2;
+    data.borderStyle = "dashed";
+    data.borderColor = "#6b7280";
+  } else if (node.signConsensus === "mixed") {
     data.borderWidth = 4;
     data.borderStyle = "dashed";
     data.borderColor = "#f9931f";
@@ -157,12 +177,23 @@ function getEndpointId(endpoint: any): string {
 export function resolveUnanimousPositions(
   nodes: ICustomNode[],
   links: ICustomLink[],
-  savedPositions: Record<string, { x: number; y: number }>
+  savedPositions: Record<string, { x: number; y: number }>,
+  options?: {
+    minNodeSpacing?: number;
+    baseNeighborRadius?: number;
+    baseIsolatedRadius?: number;
+    maxIterations?: number;
+  }
 ): {
   positions: Record<string, { x: number; y: number }>;
   hadExisting: boolean;
   addedMissingCount: number;
 } {
+  const minNodeSpacing = options?.minNodeSpacing ?? 120;
+  const baseNeighborRadius = options?.baseNeighborRadius ?? 120;
+  const baseIsolatedRadius = options?.baseIsolatedRadius ?? 120;
+  const maxIterations = options?.maxIterations ?? 40;
+
   const known: ICustomNode[] = [];
   const missing: ICustomNode[] = [];
   const positions: Record<string, { x: number; y: number }> = Object.create(null);
@@ -172,7 +203,8 @@ export function resolveUnanimousPositions(
     for (let i = 0; i < savedKeys.length; i++) {
       const key = savedKeys[i];
       if (isSafeKey(key)) {
-        safeSet(positions, key, savedPositions[key]);
+        const sp = savedPositions[key];
+        safeSet(positions, key, sp ? { x: sp.x, y: sp.y } : sp);
       }
     }
   }
@@ -226,6 +258,7 @@ export function resolveUnanimousPositions(
 
   const midY = (minY + maxY) / 2;
   const goldenAngle = 2.399963;
+  let isolatedIdx = 0;
 
   for (let k = 0; k < missing.length; k++) {
     const node = missing[k];
@@ -249,17 +282,65 @@ export function resolveUnanimousPositions(
     if (placedCount > 0) {
       const cx = sumX / placedCount;
       const cy = sumY / placedCount;
-      const r = 60;
+      const r = baseNeighborRadius + 24 * Math.sqrt(k);
       safeSet(positions, node.id, {
         x: cx + r * Math.cos(theta),
         y: cy + r * Math.sin(theta),
       });
     } else {
+      const r = baseIsolatedRadius + 28 * Math.sqrt(isolatedIdx);
+      isolatedIdx++;
       safeSet(positions, node.id, {
-        x: maxX + 90 + 45 * Math.cos(theta),
-        y: midY + 45 * Math.sin(theta),
+        x: maxX + 160 + r * Math.cos(theta),
+        y: midY + r * Math.sin(theta),
       });
     }
+  }
+
+  const safeMissing = missing.filter((n) => isSafeKey(n.id));
+  const safeKnown = known.filter((n) => isSafeKey(n.id));
+  const allPlacedIds = [
+    ...safeKnown.map((n) => n.id),
+    ...safeMissing.map((n) => n.id),
+  ];
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    let maxDisp = 0;
+    for (let uIdx = 0; uIdx < safeMissing.length; uIdx++) {
+      const uId = safeMissing[uIdx].id;
+      const posU = safeGet(positions, uId);
+      if (!posU) continue;
+
+      for (let vIdx = 0; vIdx < allPlacedIds.length; vIdx++) {
+        const vId = allPlacedIds[vIdx];
+        if (vId === uId) continue;
+        const posV = safeGet(positions, vId);
+        if (!posV) continue;
+
+        const dx = posU.x - posV.x;
+        const dy = posU.y - posV.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < minNodeSpacing) {
+          const fallbackAngle = (uIdx + 1) * goldenAngle;
+          const ux = dist > 1e-6 ? dx / dist : Math.cos(fallbackAngle);
+          const uy = dist > 1e-6 ? dy / dist : Math.sin(fallbackAngle);
+          const push = minNodeSpacing - dist;
+          if (knownSet.has(vId)) {
+            posU.x += ux * push;
+            posU.y += uy * push;
+            if (push > maxDisp) maxDisp = push;
+          } else {
+            const halfPush = push * 0.5;
+            posU.x += ux * halfPush;
+            posU.y += uy * halfPush;
+            posV.x -= ux * halfPush;
+            posV.y -= uy * halfPush;
+            if (halfPush > maxDisp) maxDisp = halfPush;
+          }
+        }
+      }
+    }
+    if (maxDisp < 0.5) break;
   }
 
   return {

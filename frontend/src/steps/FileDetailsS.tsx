@@ -105,6 +105,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
   const [thresholdError, setThresholdError] = useState<string | null>(null);
   const [isComputingAutoThreshold, setIsComputingAutoThreshold] =
     useState<boolean>(false);
+  const [autoElbowCount, setAutoElbowCount] = useState<number | null>(null);
 
   const {
     register,
@@ -237,6 +238,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
 
       actions.updateThresholds({ thresholds: nextThresholds });
       setThreholdsNotInUse(true);
+      setAutoElbowCount(computedCount);
     } catch (err) {
       setThresholdError(
         err instanceof Error
@@ -742,6 +744,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
               {...register("positiveThreshold", {
                 onChange: () => {
                   setThreholdsNotInUse(false);
+                  setAutoElbowCount(null);
                   actions.updateThresholds({ thresholds: {} });
                 },
               })}
@@ -767,6 +770,7 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
               {...register("negativeThreshold", {
                 onChange: () => {
                   setThreholdsNotInUse(false);
+                  setAutoElbowCount(null);
                   actions.updateThresholds({ thresholds: {} });
                 },
               })}
@@ -800,8 +804,19 @@ const FileDetailsStep: FC<IStepProps> = ({ step, goNextStep }) => {
         </div>
         {thresholdError && <p className="detail-error">{thresholdError}</p>}
         {threholdsNotInUse && (
-          <div className="Notice">
-            <p>* Per-vector thresholds are active (Auto-Elbow / Manual)</p>
+          <div className="Notice" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+            <p style={{ margin: 0 }}>
+              {autoElbowCount !== null
+                ? `Auto-Threshold (Elbow) computed for ${autoElbowCount} vector(s).`
+                : "* Per-vector thresholds are active (Auto-Elbow / Manual)"}
+            </p>
+            <button
+              type="button"
+              className="btn btn--outline btn--small"
+              onClick={() => openModal()}
+            >
+              Review / Bulk Edit Thresholds
+            </button>
           </div>
         )}
       </div>

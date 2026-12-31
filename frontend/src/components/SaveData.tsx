@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useImperativeHandle, forwardRef } from "react";
+import React, { useEffect, useState, useRef, useImperativeHandle, forwardRef } from "react";
 import { useStateMachine } from "little-state-machine";
 import { updateIsLoading, updateShowError } from "../common/UpdateActions";
 import { getMany } from 'idb-keyval';
@@ -40,6 +40,9 @@ export function buildImpactSheetRows(impactResult: ImpactResponse): unknown[][] 
         ["Impacted Count", impactResult.impactedCount],
         ["Impacted Weight", impactResult.impactedWeight],
         ["Total Active Weight", impactResult.totalActiveWeight],
+        ["Active Blocked Count", impactResult.activeBlockedCount ?? ""],
+        ["Total Active Nodes", impactResult.totalActiveCount ?? ""],
+        ["Active Blocked (%)", impactResult.activeBlockedPct ?? ""],
         [],
         ["Node ID", "Hop", "Impact", "Weight", "Propagation Path"],
     ];
@@ -72,11 +75,15 @@ export function buildOptimizerSheetRows(optimizerResult: OptimizerResponse): unk
         ["Min Impact", optimizerResult.params?.min_impact ?? ""],
         ["Excluded IDs", (optimizerResult.params?.excluded_ids ?? []).join(", ")],
         ["Node Count", optimizerResult.nodeCount],
+        ["Active Node Count", optimizerResult.activeNodeCount ?? ""],
+        ["Inactive Node Count", optimizerResult.inactiveNodeCount ?? ""],
         ["Druggable Node Count", optimizerResult.druggableNodeCount],
         ["Total Active Weight", optimizerResult.totalActiveWeight],
         ["Unconstrained Collapse Score (%)", optimizerResult.unconstrained.collapseScore],
         ["Unconstrained Target Count", optimizerResult.unconstrained.targetCount],
         ["Unconstrained Impacted Count", optimizerResult.unconstrained.impactedCount],
+        ["Unconstrained Active Blocked Count", optimizerResult.unconstrained.activeBlockedCount ?? ""],
+        ["Unconstrained Active Blocked (%)", optimizerResult.unconstrained.activeBlockedPct ?? ""],
         ["Unconstrained Impacted Weight", optimizerResult.unconstrained.impactedWeight],
         ["Unconstrained Solver", optimizerResult.unconstrained.solver],
         [
@@ -90,6 +97,14 @@ export function buildOptimizerSheetRows(optimizerResult: OptimizerResponse): unk
         [
             "Druggable-Constrained Impacted Count",
             optimizerResult.druggableConstrained.impactedCount,
+        ],
+        [
+            "Druggable-Constrained Active Blocked Count",
+            optimizerResult.druggableConstrained.activeBlockedCount ?? "",
+        ],
+        [
+            "Druggable-Constrained Active Blocked (%)",
+            optimizerResult.druggableConstrained.activeBlockedPct ?? "",
         ],
         [
             "Druggable-Constrained Impacted Weight",
@@ -169,6 +184,8 @@ function formatThresholdCell(value: unknown): string {
     return String(sanitizeSpreadsheetCell(value ?? ""));
 }
 
+export type ExportSheetKey = "Sheet1" | "Sheet2" | "Sheet3" | "Impact" | "Optimizer";
+
 const SaveData = forwardRef((props, ref) => {
 
     const { state, actions } = useStateMachine({
@@ -178,6 +195,55 @@ const SaveData = forwardRef((props, ref) => {
 
     const [replacementMap, setReplacementMap] = useState<{ [key: string]: replaceNameStatus }>(() => Object.create(null));
     const [unMatchedMap, setUnMatchedMap] = useState<{ [key: string]: nameStatus }>(() => Object.create(null));
+    const hasImpact = Boolean(state.impactResult);
+    const hasOptimizer = Boolean(state.optimizerResult);
+    const [selectedSheets, setSelectedSheets] = useState<Record<ExportSheetKey, boolean>>(() => ({
+        Sheet1: true,
+        Sheet2: true,
+        Sheet3: true,
+        Impact: hasImpact,
+        Optimizer: hasOptimizer,
+    }));
+    const userToggledOptionalRef = useRef<{ Impact: boolean; Optimizer: boolean }>({
+        Impact: false,
+        Optimizer: false,
+    });
+    const prevAvailabilityRef = useRef<{ Impact: boolean; Optimizer: boolean }>({
+        Impact: hasImpact,
+        Optimizer: hasOptimizer,
+    });
+    const [exportError, setExportError] = useState<string | null>(null);
+
+    useEffect(() => {
+        const prev = prevAvailabilityRef.current;
+        const impactAppeared = !prev.Impact && hasImpact;
+        const optimizerAppeared = !prev.Optimizer && hasOptimizer;
+        prevAvailabilityRef.current = {
+            Impact: hasImpact,
+            Optimizer: hasOptimizer,
+        };
+
+        if (!impactAppeared && !optimizerAppeared) return;
+
+        setSelectedSheets((curr) => {
+            const nextImpact =
+                impactAppeared && !userToggledOptionalRef.current.Impact
+                    ? true
+                    : curr.Impact;
+            const nextOptimizer =
+                optimizerAppeared && !userToggledOptionalRef.current.Optimizer
+                    ? true
+                    : curr.Optimizer;
+            if (nextImpact === curr.Impact && nextOptimizer === curr.Optimizer) {
+                return curr;
+            }
+            return {
+                ...curr,
+                Impact: nextImpact,
+                Optimizer: nextOptimizer,
+            };
+        });
+    }, [hasImpact, hasOptimizer]);
 
     async function getMainContent(){
         const headersValues = columnsToRows<any>(await getMany(state.vectorsHeaders.map((header) => header + "_data")));
@@ -271,29 +337,43 @@ const SaveData = forwardRef((props, ref) => {
 
     useImperativeHandle(ref, () => ({
         getFormData: async () => {
+            const includeSheet1 = selectedSheets.Sheet1;
+            const includeSheet2 = selectedSheets.Sheet2;
+            const includeSheet3 = selectedSheets.Sheet3;
+            const includeImpact = selectedSheets.Impact && Boolean(state.impactResult);
+            const includeOptimizer = selectedSheets.Optimizer && Boolean(state.optimizerResult);
+
+            if (!includeSheet1 && !includeSheet2 && !includeSheet3 && !includeImpact && !includeOptimizer) {
+                setExportError("Please select at least one sheet to export.");
+                return;
+            }
+            setExportError(null);
+
             actions.updateIsLoading({ isLoading: true });
             try {
-                const mainContent = await getMainContent();
-                const thresholdsContent = getThresholdsContent();
-                const metaDataContent = getMetaDataContent();
-
                 const workbook = utils.book_new();
-                const worksheet = utils.aoa_to_sheet(mainContent);
-                utils.book_append_sheet(workbook, worksheet, "Sheet1");
-
-                const worksheet2 = utils.aoa_to_sheet(thresholdsContent);
-                utils.book_append_sheet(workbook, worksheet2, "Sheet2");
-
-                const worksheet3 = utils.aoa_to_sheet(metaDataContent);
-                utils.book_append_sheet(workbook, worksheet3, "Sheet3");
-
-                if (state.impactResult) {
+                if (includeSheet1) {
+                    const mainContent = await getMainContent();
+                    const worksheet = utils.aoa_to_sheet(mainContent);
+                    utils.book_append_sheet(workbook, worksheet, "Sheet1");
+                }
+                if (includeSheet2) {
+                    const thresholdsContent = getThresholdsContent();
+                    const worksheet2 = utils.aoa_to_sheet(thresholdsContent);
+                    utils.book_append_sheet(workbook, worksheet2, "Sheet2");
+                }
+                if (includeSheet3) {
+                    const metaDataContent = getMetaDataContent();
+                    const worksheet3 = utils.aoa_to_sheet(metaDataContent);
+                    utils.book_append_sheet(workbook, worksheet3, "Sheet3");
+                }
+                if (includeImpact && state.impactResult) {
                     const impactSheet = utils.aoa_to_sheet(
                         buildImpactSheetRows(state.impactResult)
                     );
                     utils.book_append_sheet(workbook, impactSheet, "Impact");
                 }
-                if (state.optimizerResult) {
+                if (includeOptimizer && state.optimizerResult) {
                     const optimizerSheet = utils.aoa_to_sheet(
                         buildOptimizerSheetRows(state.optimizerResult)
                     );
@@ -496,8 +576,92 @@ const SaveData = forwardRef((props, ref) => {
         )
     }
 
+    const toggleExportSheet = (key: ExportSheetKey) => {
+        setExportError(null);
+        if (key === "Impact" || key === "Optimizer") {
+            userToggledOptionalRef.current[key] = true;
+        }
+        setSelectedSheets((prev) => ({
+            ...prev,
+            [key]: !prev[key],
+        }));
+    };
+
+    const showReimportWarning =
+        !selectedSheets.Sheet1 || !selectedSheets.Sheet2 || !selectedSheets.Sheet3;
+
     return (
         <div className="saveData">
+            <div className="SectionWrapper">
+                <div className="SectionTitle">
+                    <label>Select Sheets to Export</label>
+                </div>
+                <div className="SectionContent" style={{ padding: "10px 14px" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", alignItems: "center" }}>
+                        {(
+                            [
+                                { key: "Sheet1", label: "Sheet1 (Main Data)", disabled: false },
+                                { key: "Sheet2", label: "Sheet2 (Thresholds)", disabled: false },
+                                { key: "Sheet3", label: "Sheet3 (Metadata)", disabled: false },
+                                {
+                                    key: "Impact",
+                                    label: state.impactResult
+                                        ? "Impact (Cascade Simulation)"
+                                        : "Impact (run Cascade Impact Simulation to enable)",
+                                    disabled: !state.impactResult,
+                                },
+                                {
+                                    key: "Optimizer",
+                                    label: state.optimizerResult
+                                        ? "Optimizer (Target Optimizer)"
+                                        : "Optimizer (run Target Optimizer to enable)",
+                                    disabled: !state.optimizerResult,
+                                },
+                            ] as Array<{ key: ExportSheetKey; label: string; disabled: boolean }>
+                        ).map((item) => (
+                            <label
+                                key={item.key}
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: "6px",
+                                    cursor: item.disabled ? "not-allowed" : "pointer",
+                                    opacity: item.disabled ? 0.6 : 1,
+                                }}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={item.disabled ? false : selectedSheets[item.key]}
+                                    disabled={item.disabled}
+                                    onChange={() => toggleExportSheet(item.key)}
+                                />
+                                <span>{item.label}</span>
+                            </label>
+                        ))}
+                    </div>
+                    {showReimportWarning && (
+                        <div
+                            role="alert"
+                            style={{
+                                marginTop: "10px",
+                                padding: "8px 10px",
+                                backgroundColor: "#fffbeb",
+                                border: "1px solid #f59e0b",
+                                borderRadius: "4px",
+                                color: "#92400e",
+                                fontSize: "13px",
+                            }}
+                        >
+                            Warning: FileUploadS.tsx reads Sheet1 ([0]), Sheet2 ([1]), and Sheet3 ([2]) positionally. All three core sheets are required to re-import the exported .xlsx file.
+                        </div>
+                    )}
+                    {exportError && (
+                        <p className="detail-error" role="alert" style={{ marginTop: "8px" }}>
+                            {exportError}
+                        </p>
+                    )}
+                </div>
+            </div>
             <div className="SectionWrapper">
                 <div className="SectionTitle">
                     <label>Replace Matched Names</label>

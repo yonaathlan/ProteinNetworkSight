@@ -95,6 +95,17 @@ def validate_impact_params(payload: dict) -> tuple[float, float, int]:
     return gamma, min_impact, max_hops
 
 
+def _extract_node_active(node: dict) -> bool:
+    """Extract and validate optional node.isActive flag (defaults to True)."""
+    if "isActive" not in node or node["isActive"] is None:
+        return True
+    raw_active = node["isActive"]
+    if not isinstance(raw_active, bool):
+        nid = node.get("id", "<unknown>")
+        raise ValueError(f"node '{nid}' isActive must be a boolean")
+    return raw_active
+
+
 def compute_node_weight(node: dict) -> float:
     """Compute a node's deterministic severity weight for collapse scoring."""
     if not isinstance(node, dict):
@@ -109,6 +120,8 @@ def compute_node_weight(node: dict) -> float:
             raise ValueError(f"node '{node_id}' weight must be >= 0.0")
         return weight
 
+    # Scaling node weights by |lambda * value| (via node["size"]) intentionally
+    # shifts relative %w weights when |lambda| is small.
     base_mag = (
         abs(_parse_finite_float(node["size"], f"node '{node_id}' size"))
         if ("size" in node and node["size"] is not None)
@@ -161,12 +174,13 @@ def build_impact_graph(
 
     for node in nodes:
         weight = compute_node_weight(node)
+        is_active = _extract_node_active(node)
         nid = node["id"]
         if nid in node_weights:
             # Explicitly keep first occurrence on duplicate node IDs.
             continue
         node_weights[nid] = weight
-        graph.add_node(nid, weight=weight)
+        graph.add_node(nid, weight=weight, is_active=is_active)
 
     total_active_weight = sum(node_weights.values())
     if not math.isfinite(total_active_weight):
@@ -204,6 +218,7 @@ def build_impact_graph(
 def _validate_seeds_for_graph(
     node_weights: dict[str, float],
     seeds: list,
+    graph: nx.Graph | None = None,
 ) -> list[str]:
     """Validate seed node IDs against graph nodes and preserve unique order."""
     if not isinstance(seeds, list) or len(seeds) == 0:
@@ -214,6 +229,8 @@ def _validate_seeds_for_graph(
             raise ValueError("Each seed must be a non-empty string")
         if seed not in node_weights:
             raise ValueError(f"Unknown seed node '{seed}'")
+        if graph is not None and not graph.nodes[seed].get("is_active", True):
+            raise ValueError(f"Inactive node '{seed}' cannot be selected as a blocking seed")
     return list(dict.fromkeys(seeds))
 
 
@@ -224,7 +241,7 @@ def validate_and_build_graph(
 ) -> tuple[nx.Graph, dict[str, float], list[str]]:
     """Validate subgraph inputs and construct an undirected weighted NetworkX graph."""
     graph, node_weights = build_impact_graph(nodes, links)
-    ordered_seeds = _validate_seeds_for_graph(node_weights, seeds)
+    ordered_seeds = _validate_seeds_for_graph(node_weights, seeds, graph=graph)
     return graph, node_weights, ordered_seeds
 
 
@@ -238,6 +255,7 @@ def simulate_impact_on_graph(
     min_impact: float = DEFAULT_MIN_IMPACT,
     max_hops: int = DEFAULT_MAX_HOPS,
     include_details: bool = True,
+    propagate_through_inactive: bool = False,
 ) -> dict:
     """Run deterministic hop-bounded propagation on a pre-built impact graph."""
     gamma, min_impact, max_hops = validate_impact_params(
@@ -248,7 +266,7 @@ def simulate_impact_on_graph(
         }
     )
     mode = validate_propagation_mode({"propagation_mode": propagation_mode})
-    ordered_seeds = _validate_seeds_for_graph(node_weights, seeds)
+    ordered_seeds = _validate_seeds_for_graph(node_weights, seeds, graph=graph)
 
     seeds_set = set(ordered_seeds)
     best_impact: dict[str, float] = {s: 1.0 for s in ordered_seeds}
@@ -291,7 +309,8 @@ def simulate_impact_on_graph(
                         best_path[v] = cand_path
                     else:
                         cand_path = None
-                    next_frontier[v] = (1.0, u_path_nodes | {v}, cand_path)
+                    if propagate_through_inactive or graph.nodes[v].get("is_active", True):
+                        next_frontier[v] = (1.0, u_path_nodes | {v}, cand_path)
                 else:
                     if v in u_path_nodes:
                         continue
@@ -310,7 +329,8 @@ def simulate_impact_on_graph(
                             best_path[v] = cand_path
                         else:
                             cand_path = None
-                        next_frontier[v] = (cand, u_path_nodes | {v}, cand_path)
+                        if propagate_through_inactive or graph.nodes[v].get("is_active", True):
+                            next_frontier[v] = (cand, u_path_nodes | {v}, cand_path)
         if not next_frontier:
             break
         frontier = next_frontier
@@ -331,6 +351,18 @@ def simulate_impact_on_graph(
     if not math.isfinite(collapse_score):
         raise ValueError("collapseScore must be finite")
 
+    total_active_count = sum(
+        1 for nid in node_weights if graph.nodes[nid].get("is_active", True)
+    )
+    active_blocked_count = sum(
+        1 for nid in best_impact if graph.nodes[nid].get("is_active", True)
+    )
+    active_blocked_pct = (
+        (active_blocked_count / total_active_count) * 100.0
+        if total_active_count > 0
+        else 0.0
+    )
+
     if include_details:
         impacted_by_node: dict[str, dict] = {}
         hops_grouped: dict[int, list[dict]] = {}
@@ -340,6 +372,7 @@ def simulate_impact_on_graph(
                 "hop": best_hop[nid],
                 "impact": round(best_impact[nid], 6),
                 "weight": round(node_weights[nid], 6),
+                "isActive": bool(graph.nodes[nid].get("is_active", True)),
                 "path": best_path[nid],
             }
             impacted_by_node[nid] = entry
@@ -366,6 +399,9 @@ def simulate_impact_on_graph(
         },
         "collapseScore": round(collapse_score, 6),
         "impactedCount": len(best_impact),
+        "activeBlockedCount": active_blocked_count,
+        "totalActiveCount": total_active_count,
+        "activeBlockedPct": round(active_blocked_pct, 6),
         "totalActiveWeight": round(total_active_weight, 6),
         "impactedWeight": round(impacted_weight, 6),
         "hops": hops,

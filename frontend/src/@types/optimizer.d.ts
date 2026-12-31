@@ -18,6 +18,7 @@ export interface OptimizerRequestPayload {
     activeVectors?: string[];
     vectorValues?: ICustomNode["vectorValues"];
     drug: number[];
+    isActive?: boolean;
   }>;
   links: Array<{
     source: string;
@@ -50,6 +51,8 @@ export interface OptimizerModeResult {
   collapseScore: number;
   impactedWeight: number;
   impactedCount: number;
+  activeBlockedCount?: number;
+  activeBlockedPct?: number;
   solver: OptimizerSolverName;
 }
 
@@ -83,6 +86,8 @@ export interface OptimizerResponse {
   params: OptimizerParams;
   totalActiveWeight: number;
   nodeCount: number;
+  activeNodeCount?: number;
+  inactiveNodeCount?: number;
   druggableNodeCount: number;
   unconstrained: OptimizerModeResult;
   druggableConstrained: OptimizerModeResult;

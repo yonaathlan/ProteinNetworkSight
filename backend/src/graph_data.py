@@ -39,6 +39,10 @@ class Node:
         activeVectors=None,
         overlapCount=None,
         signConsensus=None,
+        signedSum=None,
+        absSum=None,
+        isActive=None,
+        activeLambdaVectors=None,
     ) -> None:
         self.id = original_name
         self.string_name = string_name
@@ -56,6 +60,14 @@ class Node:
             self.overlapCount = overlapCount
         if signConsensus is not None:
             self.signConsensus = signConsensus
+        if signedSum is not None:
+            self.signedSum = signedSum
+        if absSum is not None:
+            self.absSum = absSum
+        if isActive is not None:
+            self.isActive = isActive
+        if activeLambdaVectors is not None:
+            self.activeLambdaVectors = activeLambdaVectors
 
     def __repr__(self):
         return "{}-{}-{}\n".format(self.id, self.string_name, self.size)
@@ -109,7 +121,7 @@ def validate_superpose_vectors(
     selected_vectors: list[str],
     vectors: dict[str, dict],
     raw_values: dict[str, dict] | None = None,
-) -> list[tuple[str, dict, float, float]]:
+) -> list[tuple[str, dict, float, float, float | None]]:
     if not isinstance(selected_vectors, list) or len(selected_vectors) == 0:
         raise ValueError("selected_vectors must be a non-empty list")
     if not isinstance(vectors, dict):
@@ -118,7 +130,7 @@ def validate_superpose_vectors(
         raise ValueError("raw_values must be an object")
 
     ordered_vectors = list(dict.fromkeys(selected_vectors))
-    validated: list[tuple[str, dict, float, float]] = []
+    validated: list[tuple[str, dict, float, float, float | None]] = []
 
     for vec in ordered_vectors:
         if not isinstance(vec, str) or not vec or vec not in vectors or not isinstance(vectors[vec], dict):
@@ -133,16 +145,32 @@ def validate_superpose_vectors(
         thresh_neg = _parse_finite_float(vec_cfg["thresh_neg"], f"{vec}.thresh_neg")
         if thresh_pos < 0 or thresh_neg > 0:
             raise ValueError(f"Vector '{vec}' must satisfy thresh_pos >= 0 and thresh_neg <= 0")
+        raw_lam = vec_cfg.get("lambda")
+        lam = _parse_finite_float(raw_lam, f"{vec}.lambda") if raw_lam is not None else None
         if raw_values is not None and vec in raw_values and raw_values[vec] is not None:
             if not isinstance(raw_values[vec], dict):
                 raise ValueError(f"raw_values['{vec}'] must be an object")
-        validated.append((vec, values_map, thresh_pos, thresh_neg))
+        validated.append((vec, values_map, thresh_pos, thresh_neg, lam))
 
     return validated
 
 
 # ======= data cleaning functions =========
-def clean_data(original_names, internal_ids, string_names, values_map, thresh_pos, thresh_neg):
+def clean_data(
+    original_names,
+    internal_ids,
+    string_names,
+    values_map,
+    thresh_pos,
+    thresh_neg,
+    lambda_val: float | None = None,
+    lambda_mode: bool = False,
+):
+    if not isinstance(lambda_mode, bool):
+        raise ValueError("lambda_mode must be a boolean")
+    use_lambda = lambda_mode
+    lam = _parse_finite_float(lambda_val, "lambda") if lambda_val is not None else 1.0
+
     _validate_protein_lists(original_names, internal_ids, string_names)
     if not isinstance(values_map, dict):
         raise ValueError("values_map must be an object")
@@ -175,10 +203,22 @@ def clean_data(original_names, internal_ids, string_names, values_map, thresh_po
         if not isValueOk(value, parsed_pos, parsed_neg):
             continue
 
-        color = get_color(value)
-        size = get_size(value)
-
-        ids_to_nodes[parsed_id].append(Node(OriginalName, string_name, color, size))
+        if use_lambda:
+            # Scaling node weights by |lambda * value| intentionally shifts
+            # relative %w weights when |lambda| is small.
+            effective_val = value * lam
+            if not math.isfinite(effective_val):
+                raise ValueError(f"Lambda-scaled value for '{OriginalName}' must be finite")
+            is_active = effective_val > 0.0
+            color = get_color(effective_val) if is_active else "#9ca3af"
+            size = get_size(effective_val)
+            ids_to_nodes[parsed_id].append(
+                Node(OriginalName, string_name, color, size, isActive=is_active)
+            )
+        else:
+            color = get_color(value)
+            size = get_size(value)
+            ids_to_nodes[parsed_id].append(Node(OriginalName, string_name, color, size))
 
     clean_ids = list(ids_to_nodes.keys())
     return clean_ids, ids_to_nodes
@@ -191,9 +231,13 @@ def clean_superposed_data(
     selected_vectors: list[str],
     vectors: dict[str, dict],
     raw_values: dict[str, dict] | None = None,
+    lambda_mode: bool = False,
 ) -> tuple[list[int], dict[int, list[Node]]]:
+    if not isinstance(lambda_mode, bool):
+        raise ValueError("lambda_mode must be a boolean")
     _validate_protein_lists(original_names, internal_ids, string_names)
     validated_vectors = validate_superpose_vectors(selected_vectors, vectors, raw_values)
+    any_lambda = lambda_mode or any(lam is not None for *_, lam in validated_vectors)
 
     ids_to_nodes: dict[int, list[Node]] = defaultdict(list)
     seen_proteins: set[str] = set()
@@ -207,7 +251,7 @@ def clean_superposed_data(
         vector_values: dict[str, dict] = {}
         active_vectors: list[str] = []
 
-        for vec, values_map, thresh_pos, thresh_neg in validated_vectors:
+        for vec, values_map, thresh_pos, thresh_neg, lam in validated_vectors:
             if OriginalName not in values_map:
                 continue
             raw_entry = values_map[OriginalName]
@@ -239,8 +283,19 @@ def clean_superposed_data(
                         if math.isfinite(parsed_raw):
                             raw_num = parsed_raw
 
-            sign = 1 if val > 0 else (-1 if val < 0 else 0)
-            vector_values[vec] = {"value": val, "rawValue": raw_num, "sign": sign}
+            eff_lam = 1.0 if lam is None else lam
+            # Scaling node weights by |lambda * value| intentionally shifts
+            # relative %w weights when |lambda| is small.
+            eff_val = val * eff_lam if any_lambda else val
+            if not math.isfinite(eff_val):
+                raise ValueError(f"Lambda-scaled value for '{OriginalName}' in vector '{vec}' must be finite")
+            vec_active = (eff_val > 0.0) if any_lambda else True
+            sign = 1 if eff_val > 0 else (-1 if eff_val < 0 else 0)
+            entry = {"value": eff_val, "rawValue": raw_num, "sign": sign}
+            if any_lambda:
+                entry["isActive"] = vec_active
+                entry["lambda"] = eff_lam
+            vector_values[vec] = entry
             active_vectors.append(vec)
 
         if not active_vectors:
@@ -258,7 +313,25 @@ def clean_superposed_data(
             sign_consensus = "mixed"
             fallback_color = "#f9931f"
 
-        agg_size = max(abs(entry["value"]) for entry in vector_values.values())
+        active_lambda_vectors = [
+            v for v in active_vectors if vector_values[v].get("isActive", True)
+        ]
+        node_is_active = True
+        if any_lambda:
+            node_is_active = len(active_lambda_vectors) > 0
+            if not node_is_active:
+                fallback_color = "#9ca3af"
+
+        rep_entry = max(
+            vector_values.values(),
+            key=lambda entry: (abs(entry["value"]), entry["value"]),
+        )
+        agg_size = rep_entry["value"]
+        signed_sum = sum(entry["value"] for entry in vector_values.values())
+        abs_sum = sum(abs(entry["value"]) for entry in vector_values.values())
+        if not math.isfinite(signed_sum) or not math.isfinite(abs_sum):
+            raise ValueError(f"Superposed sum for '{OriginalName}' must be finite")
+
         node = Node(
             OriginalName,
             string_name,
@@ -268,6 +341,10 @@ def clean_superposed_data(
             activeVectors=active_vectors,
             overlapCount=overlap_count,
             signConsensus=sign_consensus,
+            signedSum=signed_sum,
+            absSum=abs_sum,
+            isActive=(node_is_active if any_lambda else None),
+            activeLambdaVectors=(active_lambda_vectors if any_lambda else None),
         )
         ids_to_nodes[parsed_id].append(node)
 

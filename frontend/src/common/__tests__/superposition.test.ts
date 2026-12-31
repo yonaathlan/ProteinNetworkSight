@@ -108,10 +108,88 @@ describe("superposition module", () => {
 
     expect(res.positions.C_LINKED.x).not.toBe(0);
     expect(res.positions.C_LINKED.y).not.toBe(0);
-    expect(Math.hypot(res.positions.C_LINKED.x - 100, res.positions.C_LINKED.y - 200)).toBeCloseTo(60, 5);
+    expect(Math.hypot(res.positions.C_LINKED.x - 100, res.positions.C_LINKED.y - 200)).toBeCloseTo(120, 5);
 
     expect(res.positions.D_ISOLATED.x).toBeGreaterThan(300);
     expect(Number.isFinite(res.positions.D_ISOLATED.y)).toBe(true);
+  });
+
+  test("resolveUnanimousPositions separates clustered missing nodes and locks known coordinates", () => {
+    const nodes = [
+      { id: "HUB" },
+      { id: "M1" },
+      { id: "M2" },
+      { id: "M3" },
+      { id: "M4" },
+      { id: "M5" },
+    ] as ICustomNode[];
+    const links = [
+      { source: "HUB", target: "M1" },
+      { source: "HUB", target: "M2" },
+      { source: "HUB", target: "M3" },
+      { source: "HUB", target: "M4" },
+      { source: "HUB", target: "M5" },
+    ] as ICustomLink[];
+    const saved = { HUB: { x: 250, y: 250 } };
+
+    const res = resolveUnanimousPositions(nodes, links, saved, {
+      minNodeSpacing: 120,
+    });
+    expect(res.positions.HUB).toEqual({ x: 250, y: 250 });
+
+    const ids = nodes.map((n) => n.id);
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const p1 = res.positions[ids[i]];
+        const p2 = res.positions[ids[j]];
+        expect(Math.hypot(p1.x - p2.x, p1.y - p2.y)).toBeGreaterThanOrEqual(
+          119.0
+        );
+      }
+    }
+  });
+
+  test("buildNodePieAndBorderData renders gray inactive slices and dashed gray border", () => {
+    const partiallyInactiveNode = {
+      id: "PARTIAL",
+      activeVectors: ["G1", "G2"],
+      overlapCount: 2,
+      signConsensus: "mixed",
+      isActive: true,
+      vectorValues: {
+        G1: { value: 1.0, sign: 1, isActive: true },
+        G2: { value: -0.5, sign: -1, isActive: false },
+      },
+    } as unknown as ICustomNode;
+    const partialPie = buildNodePieAndBorderData(
+      partiallyInactiveNode,
+      "#0047AB",
+      "#ff0000"
+    );
+    expect(partialPie.pie1Color).toBe("#0047AB");
+    expect(partialPie.pie2Color).toBe("#9ca3af");
+
+    const allInactiveNode = {
+      id: "INACT",
+      activeVectors: ["G1", "G2"],
+      overlapCount: 2,
+      signConsensus: "negative",
+      isActive: false,
+      vectorValues: {
+        G1: { value: -0.4, sign: -1, isActive: false },
+        G2: { value: -0.8, sign: -1, isActive: false },
+      },
+    } as unknown as ICustomNode;
+    const inactivePie = buildNodePieAndBorderData(
+      allInactiveNode,
+      "#0047AB",
+      "#ff0000"
+    );
+    expect(inactivePie.pie1Color).toBe("#9ca3af");
+    expect(inactivePie.pie2Color).toBe("#9ca3af");
+    expect(inactivePie.borderColor).toBe("#6b7280");
+    expect(inactivePie.borderStyle).toBe("dashed");
+    expect(inactivePie.borderWidth).toBe(2);
   });
 
   test("guards against prototype keys ('__proto__', 'constructor', 'prototype')", () => {

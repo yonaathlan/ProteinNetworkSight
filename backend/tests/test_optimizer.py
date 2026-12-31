@@ -608,3 +608,59 @@ def test_truncated_bnb_linear_ordering_uses_solo_collapse_not_sorted_ids(monkeyp
     # linear ordering must sort by soloCollapseScore descending -> ["D", "C", "B"].
     assert res["unconstrained"]["solver"] == "celf_greedy"
     assert res["unconstrained"]["targetIds"] == ["D", "C", "B"]
+
+
+def test_optimizer_excludes_inactive_candidates_yet_retains_in_denominator():
+    # Inactive node X has huge weight and a drug, so if eligible it would win.
+    # It must be excluded from both unconstrained and druggableConstrained candidates,
+    # while remaining in totalActiveWeight denominator.
+    payload = {
+        "nodes": [
+            {"id": "X", "size": 10.0, "drug": [1], "isActive": False},
+            {"id": "A", "size": 2.0, "drug": [], "isActive": True},
+            {"id": "B", "size": 1.0, "drug": [2], "isActive": True},
+        ],
+        "links": [
+            {"source": "A", "target": "X", "score": 0.9},
+        ],
+        "max_targets": 1,
+    }
+    res = optimize_targets(payload)
+    assert res["nodeCount"] == 3
+    assert res["activeNodeCount"] == 2
+    assert res["inactiveNodeCount"] == 1
+    assert res["druggableNodeCount"] == 1
+    assert res["totalActiveWeight"] == pytest.approx(13.0)
+
+    # Unconstrained picks A (weight 2 + impacts X weight 10 = 12/13)
+    assert res["unconstrained"]["targetIds"] == ["A"]
+    assert res["unconstrained"]["impactedWeight"] == pytest.approx(12.0)
+    assert res["unconstrained"]["collapseScore"] == pytest.approx((12.0 / 13.0) * 100.0, abs=1e-4)
+    assert res["unconstrained"]["activeBlockedCount"] == 1
+    assert res["unconstrained"]["activeBlockedPct"] == pytest.approx(50.0)
+
+    # Druggable constrained can only pick B (X is inactive)
+    assert res["druggableConstrained"]["targetIds"] == ["B"]
+    assert res["druggableConstrained"]["activeBlockedCount"] == 1
+    assert res["druggableConstrained"]["activeBlockedPct"] == pytest.approx(50.0)
+
+    # All-inactive graph returns empty target sets with solver='none'
+    all_inactive = optimize_targets(
+        {
+            "nodes": [
+                {"id": "X1", "size": 2.0, "drug": [1], "isActive": False},
+                {"id": "X2", "size": 3.0, "drug": [], "isActive": False},
+            ],
+            "links": [{"source": "X1", "target": "X2", "score": 0.9}],
+            "max_targets": 2,
+        }
+    )
+    assert all_inactive["activeNodeCount"] == 0
+    assert all_inactive["inactiveNodeCount"] == 2
+    assert all_inactive["totalActiveWeight"] == pytest.approx(5.0)
+    assert all_inactive["unconstrained"]["solver"] == "none"
+    assert all_inactive["unconstrained"]["targetIds"] == []
+    assert all_inactive["unconstrained"]["activeBlockedCount"] == 0
+    assert all_inactive["unconstrained"]["activeBlockedPct"] == 0.0
+    assert all_inactive["druggableConstrained"]["solver"] == "none"
+    assert all_inactive["druggableConstrained"]["activeBlockedCount"] == 0

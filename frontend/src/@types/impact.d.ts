@@ -12,6 +12,7 @@ export interface ImpactedNodeResult {
   hop: number;
   impact: number;
   weight: number;
+  isActive?: boolean;
   path: ImpactPathStep[];
 }
 
@@ -29,6 +30,7 @@ export interface ImpactRequestPayload {
     overlapCount?: number;
     activeVectors?: string[];
     vectorValues?: ICustomNode["vectorValues"];
+    isActive?: boolean;
   }>;
   links: Array<{
     source: string;
@@ -47,6 +49,9 @@ export interface ImpactResponse {
   params: ImpactParams;
   collapseScore: number;
   impactedCount: number;
+  activeBlockedCount?: number;
+  totalActiveCount?: number;
+  activeBlockedPct?: number;
   totalActiveWeight: number;
   impactedWeight: number;
   hops: { [hop: string]: ImpactedNodeResult[] };

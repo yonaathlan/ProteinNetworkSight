@@ -218,4 +218,86 @@ describe("Panel Cascade Impact Simulation controls and display", () => {
     );
     expect(onSimulateImpact).toHaveBeenCalledWith("TP53");
   });
+
+  test("renders split Protein Deviation Score vs signed Final Score for single-vector and superpose nodes", () => {
+    const negSingleNode: ICustomNode = {
+      ...mockNode,
+      size: -0.8,
+      linksWeights: 1.2,
+    };
+    const { rerender } = render(
+      <Panel
+        node={negSingleNode}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+      />
+    );
+    // Protein Deviation: (1.2 + 0.8) / 2 = 1.0 ; Final Score: (1.2 + -0.8) / 2 = 0.2
+    expect(screen.getByText("Protein Deviation Score:").parentElement).toHaveTextContent("1");
+    expect(screen.getByText("Final Score:").parentElement).toHaveTextContent("0.2");
+
+    const superposeCancelNode: ICustomNode = {
+      ...mockNode,
+      size: 0.8,
+      linksWeights: 1.0,
+      signedSum: 0.2,
+      absSum: 1.4,
+      vectorValues: {
+        V1: { value: 0.8, rawValue: 0.8, sign: 1 },
+        V2: { value: -0.6, rawValue: -0.6, sign: -1 },
+      },
+    };
+    rerender(
+      <Panel
+        node={superposeCancelNode}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+      />
+    );
+    // Protein Deviation: (1.0 + 1.4) / 2 = 1.2 ; Final Score: (1.0 + 0.2) / 2 = 0.6
+    expect(screen.getByText("Protein Deviation Score:").parentElement).toHaveTextContent("1.2");
+    expect(screen.getByText("Final Score:").parentElement).toHaveTextContent("0.6");
+  });
+
+  test("inactive node shows badge, disables Simulate Block / Impact, and Panel renders Active Blocked and overlap seed chips", () => {
+    const inactiveNode: ICustomNode = {
+      ...mockNode,
+      size: -0.4,
+      isActive: false,
+    };
+    render(
+      <Panel
+        node={inactiveNode}
+        drugs={[]}
+        organism={mockOrganism}
+        onClickClose={jest.fn()}
+        onAddBlockedSeed={jest.fn()}
+        blockedSeeds={["TP53", "MDM2"]}
+        blockedSeedVectorsMap={{
+          TP53: ["V1", "V2"],
+          MDM2: ["V1"],
+        }}
+        impactResult={{
+          ...mockImpactResult,
+          activeBlockedCount: 2,
+          totalActiveCount: 4,
+          activeBlockedPct: 50.0,
+        }}
+      />
+    );
+
+    expect(screen.getByText("Inactive (λ × value ≤ 0)")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Simulate Block \/ Impact/i })
+    ).toBeDisabled();
+    expect(screen.getByText(/2 \/ 4 \(50\.0%\)/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove blocked seed TP53" })
+    ).toHaveTextContent("TP53 (2v: V1, V2) ×");
+    expect(
+      screen.getByRole("button", { name: "Remove blocked seed MDM2" })
+    ).toHaveTextContent("MDM2 ×");
+  });
 });

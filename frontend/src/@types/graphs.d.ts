@@ -7,6 +7,8 @@ export interface VectorValueEntry {
   value: number;
   rawValue?: number;
   sign: 1 | -1 | 0;
+  isActive?: boolean;
+  lambda?: number;
 }
 
 export interface ICustomNode extends NodeObject {
@@ -22,6 +24,10 @@ export interface ICustomNode extends NodeObject {
   activeVectors?: string[];
   overlapCount?: number;
   signConsensus?: SignConsensus;
+  signedSum?: number;
+  absSum?: number;
+  isActive?: boolean;
+  activeLambdaVectors?: string[];
 }
 
 interface drug {

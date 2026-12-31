@@ -47,10 +47,14 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({
       : Array.from({ length }, () => [defaultValues.pos, defaultValues.neg])
   );
   const [validationError, setValidationError] = React.useState<string | null>(null);
+  const [bulkPos, setBulkPos] = React.useState<string>(String(defaultValues.pos));
+  const [bulkNeg, setBulkNeg] = React.useState<string>(String(defaultValues.neg));
 
   React.useEffect(() => {
     setThresholds(buildInitialRows(headers, defaultValues, initialThresholds));
     setValidationError(null);
+    setBulkPos(String(defaultValues.pos));
+    setBulkNeg(String(defaultValues.neg));
   }, [isOpen, headers, defaultValues.pos, defaultValues.neg, initialThresholds]);
 
   const modalStyle: React.CSSProperties = {
@@ -81,6 +85,30 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({
           : row
       )
     );
+  };
+
+  const handleApplyBulkPos = () => {
+    const val = bulkPos.trim() === "" ? NaN : Number(bulkPos);
+    if (!Number.isFinite(val) || val < 0) {
+      setValidationError(
+        "Bulk positive threshold must be a finite number >= 0."
+      );
+      return;
+    }
+    setValidationError(null);
+    setThresholds((prev) => prev.map((row) => [val, row[1]]));
+  };
+
+  const handleApplyBulkNeg = () => {
+    const val = bulkNeg.trim() === "" ? NaN : Number(bulkNeg);
+    if (!Number.isFinite(val) || val > 0) {
+      setValidationError(
+        "Bulk negative threshold must be a finite number <= 0."
+      );
+      return;
+    }
+    setValidationError(null);
+    setThresholds((prev) => prev.map((row) => [row[0], val]));
   };
 
   const handleConfirm = () => {
@@ -144,6 +172,54 @@ const ThresholdsModal: React.FC<ThresholdsModalProps> = ({
   return (
     <div style={modalStyle}>
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', minHeight: 0 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '8px',
+            alignItems: 'center',
+            marginBottom: '10px',
+            paddingBottom: '8px',
+            borderBottom: '1px solid #e5e7eb',
+            flexShrink: 0,
+          }}
+        >
+          <input
+            aria-label="Bulk Positive Threshold"
+            type="number"
+            step="any"
+            min={0}
+            className="text-input"
+            style={{ width: '110px', marginTop: 0 }}
+            value={bulkPos}
+            onChange={(e) => setBulkPos(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn--outline btn--small"
+            onClick={handleApplyBulkPos}
+          >
+            Apply Pos to All
+          </button>
+          <input
+            aria-label="Bulk Negative Threshold"
+            type="number"
+            step="any"
+            max={0}
+            className="text-input"
+            style={{ width: '110px', marginTop: 0 }}
+            value={bulkNeg}
+            onChange={(e) => setBulkNeg(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn--outline btn--small"
+            onClick={handleApplyBulkNeg}
+          >
+            Apply Neg to All
+          </button>
+        </div>
+
         <div className="formWrapper">
           {renderInputFields()}
         </div>

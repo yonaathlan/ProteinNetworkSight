@@ -455,3 +455,53 @@ def test_impact_defaults_binary_hop_one_hop(client):
     assert decay_res["params"]["propagation_mode"] == "decay"
     assert decay_res["params"]["max_hops"] == 1
     assert set(decay_res["impactedByNode"].keys()) == {"A"}
+
+
+def test_inactive_nodes_coverage_seed_guard_and_hop_propagation():
+    # A (active, w=2) -- B (inactive, w=3) -- C (active, w=5)
+    nodes = [
+        {"id": "A", "size": 2.0, "isActive": True},
+        {"id": "B", "size": 3.0, "isActive": False},
+        {"id": "C", "size": 5.0, "isActive": True},
+    ]
+    links = [
+        {"source": "A", "target": "B", "score": 0.9},
+        {"source": "B", "target": "C", "score": 0.9},
+    ]
+
+    # Inactive node cannot be selected as a blocking seed
+    with pytest.raises(ValueError, match="Inactive node 'B'"):
+        simulate_impact(nodes, links, ["B"])
+
+    # Invalid isActive type rejected
+    with pytest.raises(ValueError, match="isActive must be a boolean"):
+        simulate_impact([{"id": "A", "isActive": "yes"}], [], ["A"])
+
+    # max_hops=1 binary_hop: B receives impact for %w, totalActiveWeight includes B
+    res_hop1 = simulate_impact(nodes, links, ["A"], propagation_mode="binary_hop", max_hops=1)
+    assert res_hop1["totalActiveWeight"] == pytest.approx(10.0)
+    assert res_hop1["impactedWeight"] == pytest.approx(5.0)
+    assert res_hop1["collapseScore"] == pytest.approx(50.0)
+    assert res_hop1["activeBlockedCount"] == 1
+    assert res_hop1["totalActiveCount"] == 2
+    assert res_hop1["activeBlockedPct"] == pytest.approx(50.0)
+    assert res_hop1["impactedByNode"]["A"]["isActive"] is True
+    assert res_hop1["impactedByNode"]["B"]["isActive"] is False
+
+    # max_hops > 1: B receives impact for %w but does NOT propagate further to C
+    res_hop2_bin = simulate_impact(nodes, links, ["A"], propagation_mode="binary_hop", max_hops=2)
+    assert set(res_hop2_bin["impactedByNode"].keys()) == {"A", "B"}
+    assert "C" not in res_hop2_bin["impactedByNode"]
+    assert res_hop2_bin["activeBlockedCount"] == 1
+    assert res_hop2_bin["activeBlockedPct"] == pytest.approx(50.0)
+
+    # Same barrier holds in decay mode
+    res_hop2_decay = simulate_impact(
+        nodes, links, ["A"], propagation_mode="decay", gamma=0.7, min_impact=0.1, max_hops=2
+    )
+    assert set(res_hop2_decay["impactedByNode"].keys()) == {"A", "B"}
+    assert "C" not in res_hop2_decay["impactedByNode"]
+    assert res_hop2_decay["impactedWeight"] == pytest.approx(2.0 + 3.0 * (0.9 * 0.7))
+    assert res_hop2_decay["activeBlockedCount"] == 1
+    assert res_hop2_decay["totalActiveCount"] == 2
+    assert res_hop2_decay["activeBlockedPct"] == pytest.approx(50.0)

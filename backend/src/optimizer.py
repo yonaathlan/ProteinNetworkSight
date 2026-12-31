@@ -269,6 +269,8 @@ def _solve_mode(
             "collapseScore": 0.0,
             "impactedWeight": 0.0,
             "impactedCount": 0,
+            "activeBlockedCount": 0,
+            "activeBlockedPct": 0.0,
             "solver": "none",
         }
 
@@ -276,9 +278,11 @@ def _solve_mode(
         eval_budget = {"evals": 0}
 
     k = min(max_targets, len(sorted_candidates))
-    eval_cache: dict[tuple[str, ...], tuple[float, float, int]] = {}
+    eval_cache: dict[tuple[str, ...], tuple[float, float, int, int, float]] = {}
 
-    def eval_set(seed_set: list[str] | tuple[str, ...]) -> tuple[float, float, int]:
+    def eval_set(
+        seed_set: list[str] | tuple[str, ...],
+    ) -> tuple[float, float, int, int, float]:
         key = tuple(sorted(dict.fromkeys(seed_set)))
         if key not in eval_cache:
             _consume_eval_budget(eval_budget)
@@ -296,13 +300,15 @@ def _solve_mode(
                 res["impactedWeight"],
                 res["collapseScore"],
                 res["impactedCount"],
+                res["activeBlockedCount"],
+                res["activeBlockedPct"],
             )
         return eval_cache[key]
 
     solo_weight: dict[str, float] = {}
     solo_collapse: dict[str, float] = {}
     for nid in sorted_candidates:
-        w, c, _ = eval_set((nid,))
+        w, c, _, _, _ = eval_set((nid,))
         solo_weight[nid] = w
         solo_collapse[nid] = c
 
@@ -353,6 +359,8 @@ def _solve_mode(
             "collapseScore": 0.0,
             "impactedWeight": 0.0,
             "impactedCount": 0,
+            "activeBlockedCount": 0,
+            "activeBlockedPct": 0.0,
             "solver": solver,
         }
 
@@ -405,7 +413,9 @@ def _solve_mode(
         for tid in candidate_order:
             append_target(tid)
 
-    final_weight, final_collapse, final_count = eval_set(ordered_targets)
+    final_weight, final_collapse, final_count, final_active_blocked, final_active_pct = eval_set(
+        ordered_targets
+    )
     return {
         "targets": target_entries,
         "targetIds": ordered_targets,
@@ -413,6 +423,8 @@ def _solve_mode(
         "collapseScore": round(final_collapse, 6),
         "impactedWeight": round(final_weight, 6),
         "impactedCount": final_count,
+        "activeBlockedCount": final_active_blocked,
+        "activeBlockedPct": round(final_active_pct, 6),
         "solver": solver,
     }
 
@@ -440,7 +452,11 @@ def optimize_targets(payload: dict) -> dict:
     ) = validate_optimizer_params(payload, node_weights)
 
     excluded_set = set(excluded_ids)
-    all_candidates = sorted(node_weights.keys())
+    all_candidates = [
+        nid
+        for nid in sorted(node_weights.keys())
+        if graph.nodes[nid].get("is_active", True)
+    ]
     druggable_nodes = [nid for nid in all_candidates if len(node_drugs[nid]) > 0]
     druggable_candidates = [
         nid for nid in druggable_nodes if nid not in excluded_set
@@ -515,6 +531,8 @@ def optimize_targets(payload: dict) -> dict:
         },
         "totalActiveWeight": round(total_active_weight, 6),
         "nodeCount": len(node_weights),
+        "activeNodeCount": len(all_candidates),
+        "inactiveNodeCount": len(node_weights) - len(all_candidates),
         "druggableNodeCount": len(druggable_nodes),
         "unconstrained": unconstrained,
         "druggableConstrained": druggable_constrained,

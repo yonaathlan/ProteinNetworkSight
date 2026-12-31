@@ -26,6 +26,7 @@ export function buildOptimizerPayload(
         entry.activeVectors = node.activeVectors;
       }
       if (node.vectorValues !== undefined) entry.vectorValues = node.vectorValues;
+      if (node.isActive !== undefined) entry.isActive = node.isActive;
       return entry;
     }
   );

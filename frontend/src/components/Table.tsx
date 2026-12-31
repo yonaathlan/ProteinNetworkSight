@@ -14,6 +14,7 @@ import {
   safeSet,
   sanitizeFilename,
 } from "../common/safeObject";
+import { computeNodeScores } from "../common/scores";
 
 interface ColumnConfig {
   field: string;
@@ -63,14 +64,19 @@ const baseSuffixColumns: ColumnConfig[] = [
     cellRenderer: "expandableCell",
   },
   {
-    field: "Final Score",
+    field: "Protein Deviation Score",
     value: (node: ICustomNode) =>
-      Number.isFinite(node.linksWeights) && Number.isFinite(node.size)
-        ? Number(((node.linksWeights + Math.abs(node.size)) / 2).toFixed(3))
-        : 0,
+      computeNodeScores(node).proteinDeviationScore ?? 0,
     type: "number",
     explanation:
-      "Final score-is calculated equally between the sum of the probability of the node connections and the nodes weight.",
+      "Absolute deviation score: average of weighted node degree and absolute perturbation magnitude (|value| or sum of |values| in superpose).",
+  },
+  {
+    field: "Final Score",
+    value: (node: ICustomNode) => computeNodeScores(node).finalScore ?? 0,
+    type: "number",
+    explanation:
+      "Signed final score: average of weighted node degree and signed node value (or signed sum in superpose, allowing +/- cancellation).",
   },
 ];
 

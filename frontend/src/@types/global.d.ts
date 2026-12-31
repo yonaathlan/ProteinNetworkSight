@@ -55,6 +55,8 @@ declare module "little-state-machine" {
     normalization: { [vector: string]: NormalizationMethod };
     normalizationParams: { [vector: string]: NormalizationParams };
     zeroVarianceVectors: string[];
+    lambdaMode?: boolean;
+    lambdas?: { [vector: string]: number };
     impactResult?: ImpactResponse | null;
     optimizerResult?: OptimizerResponse | null;
   }
