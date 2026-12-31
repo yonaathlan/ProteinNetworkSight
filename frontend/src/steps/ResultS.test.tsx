@@ -378,3 +378,337 @@ describe("ResultS per-vector blocking, persistence across switches, and Superpos
     });
   });
 });
+
+describe("ResultS Sprint 6 Patient Cohort & Drug Sandbox", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    capturedGraphProps = null;
+
+    mockGetGraphOfVector.mockResolvedValue({
+      missingNodes: [],
+      alternatives: [],
+      graphData: {
+        nodes: [
+          { id: "EGFR", size: 4.0, isActive: true, drug: [101] },
+          { id: "BRAF", size: 3.0, isActive: true, drug: [102] },
+          { id: "MAPK1", size: 2.0, isActive: true },
+        ],
+        links: [{ source: "EGFR", target: "MAPK1", score: 0.9 }],
+        drugs: {
+          101: { drug_id: 101, drug_name: "Afatinib", targets: ["EGFR"] },
+          102: { drug_id: 102, drug_name: "Vemurafenib", targets: ["BRAF"] },
+        },
+      },
+    });
+
+    mockGetSuperposedGraph.mockResolvedValue({
+      missingNodes: [],
+      alternatives: [],
+      graphData: {
+        nodes: [
+          {
+            id: "EGFR",
+            size: 4.0,
+            isActive: true,
+            drug: [101],
+            vectorValues: {
+              V1: { value: -3.5, sign: -1, isActive: true },
+              V2: { value: 4.2, sign: 1, isActive: true },
+            },
+          },
+          {
+            id: "BRAF",
+            size: 3.0,
+            isActive: true,
+            drug: [102],
+            vectorValues: {
+              V1: { value: -2.0, sign: -1, isActive: true },
+            },
+          },
+          {
+            id: "MAPK1",
+            size: 2.0,
+            isActive: true,
+            vectorValues: {
+              V2: { value: 2.0, sign: 1, isActive: true },
+            },
+          },
+        ],
+        links: [{ source: "EGFR", target: "MAPK1", score: 0.9 }],
+        drugs: {
+          101: { drug_id: 101, drug_name: "Afatinib", targets: ["EGFR"] },
+          102: { drug_id: 102, drug_name: "Vemurafenib", targets: ["BRAF"] },
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  test("uploads cohort CSV, filters/selects patient into Superpose, analyzes drug groups, and toggles sandbox", async () => {
+    const fetchMock = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (urlStr.endsWith("/cohort/barcodes") && body.patients) {
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "cohort",
+            errorLimit: 2.17667696445674,
+            processes: ["V1", "V2"],
+            patientCount: 2,
+            distinctBarcodeCount: 2,
+            patients: [
+              {
+                patientId: "Pat_1",
+                barcode: "V1-|V2+",
+                isSteadyState: false,
+                activeVectors: ["V1", "V2"],
+                lambdas: { V1: -3.5, V2: 4.2 },
+                activeProcessLambdas: { V1: -3.5, V2: 4.2 },
+                activeProcesses: [],
+                cacheHit: false,
+              },
+              {
+                patientId: "Pat_2",
+                barcode: "STEADY_STATE",
+                isSteadyState: true,
+                activeVectors: [],
+                lambdas: { V1: 0.5, V2: -1.0 },
+                activeProcessLambdas: {},
+                activeProcesses: [],
+                cacheHit: false,
+              },
+            ],
+            barcodeSummary: [
+              {
+                barcode: "V1-|V2+",
+                isSteadyState: false,
+                patientCount: 1,
+                patientIds: ["Pat_1"],
+                activeVectors: ["V1", "V2"],
+              },
+              {
+                barcode: "STEADY_STATE",
+                isSteadyState: true,
+                patientCount: 1,
+                patientIds: ["Pat_2"],
+                activeVectors: [],
+              },
+            ],
+            cacheStats: { hits: 0, misses: 2, size: 2, maxsize: 4096 },
+          }),
+        } as Response;
+      }
+
+      if (urlStr.endsWith("/cohort/barcodes") && body.lambdas) {
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "single_patient",
+            errorLimit: 2.17667696445674,
+            patientId: body.patient_id ?? "Pat_1",
+            barcode: "V1-|V2+",
+            isSteadyState: false,
+            activeVectors: ["V1", "V2"],
+            lambdas: { V1: -3.5, V2: 4.2 },
+            activeProcessLambdas: { V1: -3.5, V2: 4.2 },
+            activeProcesses: [],
+            cacheHit: true,
+            cacheStats: { hits: 1, misses: 2, size: 2, maxsize: 4096 },
+          }),
+        } as Response;
+      }
+
+      if (urlStr.endsWith("/drugs/groups")) {
+        return {
+          ok: true,
+          json: async () => ({
+            params: {
+              propagation_mode: "binary_hop",
+              gamma: null,
+              min_impact: null,
+              max_hops: 1,
+              tolerance_pct: 10,
+            },
+            nodeCount: 3,
+            activeNodeCount: 3,
+            drugGroups: [
+              {
+                groupId: "dual_egfr_her2",
+                label: "Dual EGFR/HER2 Inhibitor",
+                drugCount: 1,
+                memberDrugCount: 2,
+                isDualInhibitor: true,
+                targetIds: ["EGFR"],
+                mainTargetCount: 1,
+                signedFinalScoreSum: 2.5,
+                soloCollapseScore: 85.0,
+                soloActiveBlockedCount: 2,
+                soloActiveBlockedPct: 66.7,
+                drugs: [
+                  {
+                    drug_id: 101,
+                    drug_name: "Afatinib",
+                    FDA: true,
+                    EMA: true,
+                    DrugBank_ID: "DB08916",
+                  },
+                ],
+              },
+            ],
+            minimalCombination: {
+              groupIds: ["dual_egfr_her2"],
+              drugCount: 1,
+              targetIds: ["EGFR"],
+              mainTargetCount: 1,
+              signedFinalScoreSum: 2.5,
+              collapseScore: 85.0,
+              maxCollapseScore: 90.0,
+              tolerancePct: 10,
+              thresholdCollapseScore: 80.0,
+              activeBlockedCount: 2,
+              totalActiveCount: 3,
+              activeBlockedPct: 66.7,
+              impactedCount: 2,
+              solver: "exhaustive",
+            },
+          }),
+        } as Response;
+      }
+
+      if (urlStr.endsWith("/drugs/sandbox")) {
+        return {
+          ok: true,
+          json: async () => ({
+            selectedGroupIds: body.selected_group_ids ?? [],
+            selectedDrugIds: [],
+            seeds: ["EGFR"],
+            params: {
+              propagation_mode: "binary_hop",
+              gamma: null,
+              min_impact: null,
+              max_hops: 1,
+            },
+            collapseScore: 85.0,
+            activeBlockedCount: 2,
+            totalActiveCount: 3,
+            activeBlockedPct: 66.7,
+            impactedCount: 2,
+            totalActiveWeight: 10,
+            impactedWeight: 8.5,
+            mainTargetCount: 1,
+            signedFinalScoreSum: 2.5,
+            hops: {},
+            impactedByNode: {
+              EGFR: {
+                id: "EGFR",
+                hop: 0,
+                impact: 1,
+                weight: 4,
+                isActive: true,
+                path: [{ node: "EGFR", edgeScore: null }],
+              },
+            },
+          }),
+        } as Response;
+      }
+
+      throw new Error(`Unexpected fetch URL: ${urlStr}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<Result step={5} goNextStep={jest.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    });
+
+    // 1. Upload L-matrix CSV
+    const csvFile = new File(
+      ["PatientID,V1,V2\nPat_1,-3.5,4.2\nPat_2,0.5,-1.0\n"],
+      "cohort.csv",
+      { type: "text/csv" }
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Upload Patient Cohort"), {
+        target: { files: [csvFile] },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Patients: 2")).toBeInTheDocument();
+      expect(screen.getByText("Pat_1")).toBeInTheDocument();
+      expect(screen.getByText("Pat_2")).toBeInTheDocument();
+    });
+
+    // 2. Filter by search & barcode select
+    fireEvent.change(screen.getByLabelText("Search patients or barcodes"), {
+      target: { value: "Pat_1" },
+    });
+    expect(screen.getByText("Pat_1")).toBeInTheDocument();
+    expect(screen.queryByText("Pat_2")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search patients or barcodes"), {
+      target: { value: "" },
+    });
+    fireEvent.change(screen.getByLabelText("Filter by barcode"), {
+      target: { value: "STEADY_STATE" },
+    });
+    expect(screen.queryByText("Pat_1")).not.toBeInTheDocument();
+    expect(screen.getByText("Pat_2")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter by barcode"), {
+      target: { value: "ALL" },
+    });
+
+    // 3. Select Pat_1 -> invokes /cohort/barcodes single-patient mode & applies to Superpose
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Pat_1/i }));
+    });
+
+    await waitFor(() => {
+      expect(mockGetSuperposedGraph).toHaveBeenCalledWith(
+        ["V1", "V2"],
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        0.4,
+        false,
+        expect.any(Function),
+        expect.any(Function),
+        true,
+        expect.objectContaining({ V1: -3.5, V2: 4.2 })
+      );
+    });
+
+    // 4. Analyze drug groups -> displays minimal combination card
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Analyze Drug Groups" }));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Minimal Combination: 1 drug group\(s\)/i)
+      ).toBeInTheDocument();
+    });
+
+    // 5. Toggle drug group checkbox -> invokes /drugs/sandbox & updates Cytoscape impactResult
+    await act(async () => {
+      fireEvent.click(
+        screen.getByLabelText("Toggle drug group Dual EGFR/HER2 Inhibitor")
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Sandbox %w:/i)).toBeInTheDocument();
+      expect(capturedGraphProps.impactResult?.collapseScore).toBe(85.0);
+      expect(capturedGraphProps.impactResult?.activeBlockedCount).toBe(2);
+    });
+  });
+});

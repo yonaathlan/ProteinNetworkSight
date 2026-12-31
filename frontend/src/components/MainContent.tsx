@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { IStepProps, IButtonConfig, formRef } from "../@types/props";
 import FileDetailsExplanation from "../explanations/FileDetailsE";
 import FileUploadExplanation from "../explanations/FileUploadE";
@@ -24,7 +24,14 @@ import ErrorScreen from "./ErrorScreen";
 const MainContent = () => {
   const { state, actions } = useStateMachine({ clearAction });
   const [step, setStep] = useState<number>(1);
+  const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const saveFormRef = useRef<formRef>(null);
+
+  useEffect(() => {
+    if (step === 5) {
+      setHelpOpen(false);
+    }
+  }, [step]);
 
   const goNextStep = () => {
     setStep((prev: number) => prev + 1);
@@ -154,8 +161,41 @@ const MainContent = () => {
   }
   else{
     return (
-      <div className="action-page">
-        <div className="explanation-wrapper">{renderStepExplanation()}</div>
+      <div className={step === 5 ? "action-page action-page-step5" : "action-page"}>
+        {step !== 5 ? (
+          <div className="explanation-wrapper">{renderStepExplanation()}</div>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="help-pullout-tab"
+              aria-label="Help"
+              aria-expanded={helpOpen}
+              onClick={() => setHelpOpen((prev) => !prev)}
+            >
+              Help
+            </button>
+            {helpOpen && (
+              <div
+                className="explanation-wrapper explanation-drawer-open"
+                role="region"
+                aria-label="Graph Help"
+              >
+                <div className="help-drawer-header">
+                  <button
+                    type="button"
+                    className="help-drawer-close"
+                    aria-label="Close Help"
+                    onClick={() => setHelpOpen(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+                {renderStepExplanation()}
+              </div>
+            )}
+          </>
+        )}
         <div className="main-wrapper">
           {step > 4 ? (
             <div className="step-content full">{renderStepComponent()}</div>

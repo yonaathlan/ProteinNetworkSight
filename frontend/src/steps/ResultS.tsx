@@ -27,8 +27,31 @@ import { getGraphOfVector, getSuperposedGraph } from "../common/Helpers";
 import { getSuperpositionKey } from "../common/superposition";
 import { simulateImpact } from "../common/impact";
 import { optimizeTargets } from "../common/optimizer";
+import { toImpactResponseFromSandbox } from "../common/drugSandbox";
+import {
+  DrugSandboxResponse,
+  SinglePatientBarcodeResponse,
+} from "../@types/drugSandbox";
+import PatientDrugSandbox from "../components/PatientDrugSandbox";
 import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
 import { MAX_NODES_PER_GRAPH } from "../Constants";
+
+function mapVectorToHeader(
+  rawVector: string,
+  vectorsHeaders: string[]
+): string | null {
+  if (vectorsHeaders.includes(rawVector)) return rawVector;
+  const lower = rawVector.toLowerCase();
+  const ciMatch = vectorsHeaders.find((h) => h.toLowerCase() === lower);
+  if (ciMatch) return ciMatch;
+  const pMatch = /^p(\d+)$/i.exec(rawVector.trim());
+  if (pMatch) {
+    const gTarget = `g${pMatch[1]}`;
+    const gMatch = vectorsHeaders.find((h) => h.toLowerCase() === gTarget);
+    if (gMatch) return gMatch;
+  }
+  return null;
+}
 
 function cloneBlockedByVector(
   source: Record<string, string[]>
@@ -191,6 +214,10 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     String(MAX_NODES_PER_GRAPH)
   );
   const [maxHops, setMaxHops] = useState<number>(1);
+  const [sandboxCollapsed, setSandboxCollapsed] = useState<boolean>(false);
+  const [activeSteadyStateBanner, setActiveSteadyStateBanner] = useState<
+    string | null
+  >(null);
 
   const optimizerAbortRef = useRef<AbortController | null>(null);
   const optimizerRequestSeqRef = useRef<number>(0);
@@ -714,6 +741,134 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
     [handleAddBlockedSeed, runImpactSimulation]
   );
 
+  const handleApplyPatientBarcode = useCallback(
+    (res: SinglePatientBarcodeResponse) => {
+      currGraphRef.current?.stopLayout();
+      const headers = state.vectorsHeaders;
+      const mergedLambdas: Record<string, number> = Object.create(null);
+      for (const k of Object.keys(lambdas)) {
+        if (isSafeKey(k) && Number.isFinite(lambdas[k])) {
+          safeSet(mergedLambdas, k, lambdas[k]);
+        }
+      }
+
+      if (res.isSteadyState) {
+        const keepVectors =
+          selectedVectorsRef.current.length > 0
+            ? selectedVectorsRef.current
+            : headers.length > 0
+              ? [headers[0]]
+              : [];
+        for (const vec of keepVectors) {
+          if (isSafeKey(vec)) {
+            safeSet(mergedLambdas, vec, 0);
+          }
+        }
+        setActiveSteadyStateBanner(
+          `STEADY_STATE${res.patientId ? ` (${res.patientId})` : ""}`
+        );
+        setLambdaMode(true);
+        setLambdas(mergedLambdas);
+        setSuperposeMode(keepVectors.length > 1);
+        actionsRef.current.updateLambdaSettings?.({
+          lambdaMode: true,
+          lambdas: mergedLambdas,
+        });
+        return;
+      }
+
+      setActiveSteadyStateBanner(null);
+      const matchedVectors: string[] = [];
+      for (const rawVec of res.activeVectors) {
+        const mapped = mapVectorToHeader(rawVec, headers);
+        if (mapped && !matchedVectors.includes(mapped)) {
+          matchedVectors.push(mapped);
+        }
+      }
+
+      for (const [rawVec, rawVal] of Object.entries(
+        res.activeProcessLambdas ?? {}
+      )) {
+        const mapped = mapVectorToHeader(rawVec, headers);
+        if (mapped && isSafeKey(mapped) && Number.isFinite(rawVal)) {
+          safeSet(mergedLambdas, mapped, rawVal);
+        }
+      }
+
+      if (matchedVectors.length > 0) {
+        const nextSuperpose = matchedVectors.length > 1;
+        setSelectedVectors(matchedVectors);
+        setSuperposeMode(nextSuperpose);
+        if (nextSuperpose) {
+          setUnanimousLayout(true);
+        }
+      }
+      setLambdaMode(true);
+      setLambdas(mergedLambdas);
+      actionsRef.current.updateLambdaSettings?.({
+        lambdaMode: true,
+        lambdas: mergedLambdas,
+      });
+    },
+    [currGraphRef, lambdas, state.vectorsHeaders]
+  );
+
+  const handleApplySandboxImpact = useCallback((res: DrugSandboxResponse) => {
+    if (impactAbortRef.current) {
+      impactAbortRef.current.abort();
+      impactAbortRef.current = null;
+    }
+    impactRequestSeqRef.current += 1;
+    setImpactLoading(false);
+    setImpactError(null);
+
+    const vectors = selectedVectorsRef.current;
+    const nextByVec = cloneBlockedByVector(blockedSeedsByVectorRef.current);
+    for (const v of vectors) {
+      if (isSafeKey(v)) {
+        safeSet(nextByVec, v, []);
+      }
+    }
+
+    if (res.seeds.length === 0) {
+      blockedSeedsByVectorRef.current = nextByVec;
+      setBlockedSeedsByVector(nextByVec);
+      setImpactResult(null);
+      actionsRef.current.updateImpactResult({ impactResult: null });
+      return;
+    }
+
+    if (vectors.length <= 1) {
+      const activeVec = vectors[0];
+      if (activeVec && isSafeKey(activeVec)) {
+        safeSet(nextByVec, activeVec, [...res.seeds]);
+      }
+    } else {
+      for (const seedId of res.seeds) {
+        const matched = graphDataRef.current.nodes.find((n) => n.id === seedId);
+        const targetVectors = matched?.vectorValues
+          ? vectors.filter((v) => {
+              const entry = safeGet(matched.vectorValues, v);
+              return Boolean(entry) && entry?.isActive !== false;
+            })
+          : vectors;
+        for (const v of targetVectors) {
+          if (!isSafeKey(v)) continue;
+          const prevList = safeGet(nextByVec, v) ?? [];
+          if (!prevList.includes(seedId)) {
+            safeSet(nextByVec, v, [...prevList, seedId]);
+          }
+        }
+      }
+    }
+
+    blockedSeedsByVectorRef.current = nextByVec;
+    setBlockedSeedsByVector(nextByVec);
+    const adapted = toImpactResponseFromSandbox(res);
+    setImpactResult(adapted);
+    actionsRef.current.updateImpactResult({ impactResult: adapted });
+  }, []);
+
   const handleToggleVector = (vector: string) => {
     currGraphRef.current?.stopLayout();
     if (!superposeMode) {
@@ -829,20 +984,57 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
 
   return (
     <div className="result-container">
-      <div className="vector-bar">
-        <VectorsButtons
-          vectorsValues={state.vectorsHeaders}
-          selectedVectors={selectedVectors}
-          superposeMode={superposeMode}
-          onToggleVector={handleToggleVector}
-          onToggleSuperposeMode={handleToggleSuperposeMode}
-          onSelectAll={handleSelectAllVectors}
-        />
-      </div>
-      {state.isLoading ? (
-        <LoadingComponent />
-      ) : (
-        <div className="graph-wrapper">
+      <div className="result-workspace">
+        <aside
+          className={
+            sandboxCollapsed
+              ? "sandbox-side-panel sandbox-side-panel-collapsed"
+              : "sandbox-side-panel"
+          }
+          aria-label="Patient and Drug Sandbox"
+        >
+          <div className="sandbox-panel-header">
+            {!sandboxCollapsed && (
+              <h3 className="sandbox-panel-title">Patient &amp; Drug Sandbox</h3>
+            )}
+            <button
+              type="button"
+              className="sandbox-collapse-btn"
+              aria-label={
+                sandboxCollapsed ? "Expand Sandbox" : "Collapse Sandbox"
+              }
+              aria-expanded={!sandboxCollapsed}
+              onClick={() => setSandboxCollapsed((prev) => !prev)}
+            >
+              {sandboxCollapsed ? "▶" : "◀"}
+            </button>
+          </div>
+          {!sandboxCollapsed && (
+            <PatientDrugSandbox
+              graphData={graphData}
+              propagationMode={propagationMode}
+              maxHops={maxHops}
+              activeSteadyStateBanner={activeSteadyStateBanner}
+              onApplyPatientBarcode={handleApplyPatientBarcode}
+              onApplySandboxImpact={handleApplySandboxImpact}
+            />
+          )}
+        </aside>
+        <div className="result-main-area">
+          <div className="vector-bar">
+            <VectorsButtons
+              vectorsValues={state.vectorsHeaders}
+              selectedVectors={selectedVectors}
+              superposeMode={superposeMode}
+              onToggleVector={handleToggleVector}
+              onToggleSuperposeMode={handleToggleSuperposeMode}
+              onSelectAll={handleSelectAllVectors}
+            />
+          </div>
+          {state.isLoading ? (
+            <LoadingComponent />
+          ) : (
+            <div className="graph-wrapper">
           <div className="graph-buttons">
             <GraphBar
               openTable={openTable}
@@ -1181,6 +1373,8 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           </div>
         </div>
       )}
+        </div>
+      </div>
       {(safeGet(state.tooManyModal, activeKey) ?? 0) > 0 && (
         <TooManyPopUp
           clickedVector={activeKey}

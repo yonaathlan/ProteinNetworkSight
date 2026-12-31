@@ -18,6 +18,8 @@ from src.impact_engine import (
     validate_propagation_mode,
 )
 from src.optimizer import optimize_targets
+from src.patient_engine import resolve_cohort_barcodes_request
+from src.drug_groups import analyze_drug_groups, simulate_drug_sandbox
 from src.common.configuration import pgdb
 from flask_cors import CORS, cross_origin
 from io import StringIO
@@ -406,6 +408,51 @@ def optimize_network_targets():
     try:
         result = optimize_targets(request_data)
     except (TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify(result), 200
+
+
+@app.route("/api/cohort/barcodes", methods=["POST"])
+@cross_origin(origin='*', headers=['Content-Type', 'Authorization'])
+def resolve_cohort_barcodes():
+    request_data = _parse_json_object()
+    if request_data is None:
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+
+    try:
+        result = resolve_cohort_barcodes_request(request_data)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify(result), 200
+
+
+@app.route("/api/drugs/groups", methods=["POST"])
+@cross_origin(origin='*', headers=['Content-Type', 'Authorization'])
+def get_drug_groups():
+    request_data = _parse_json_object()
+    if request_data is None:
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+
+    try:
+        result = analyze_drug_groups(request_data)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify(result), 200
+
+
+@app.route("/api/drugs/sandbox", methods=["POST"])
+@cross_origin(origin='*', headers=['Content-Type', 'Authorization'])
+def run_drug_sandbox():
+    request_data = _parse_json_object()
+    if request_data is None:
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+
+    try:
+        result = simulate_drug_sandbox(request_data)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         return jsonify({"error": str(exc)}), 400
 
     return jsonify(result), 200
