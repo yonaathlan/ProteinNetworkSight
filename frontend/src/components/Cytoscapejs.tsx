@@ -69,10 +69,117 @@ import { getOptimizerNodeClasses } from "../common/optimizer";
 
 let unanimousHasFitted = false;
 let unanimousFittedFileName = "";
+let unanimousLastClickedVector = "";
 let unanimousSavedViewport: {
   zoom: number;
   pan: { x: number; y: number };
 } | null = null;
+
+export function hasValidPresetPositions(
+  nodes: ICustomNode[],
+  positions: unknown
+): boolean {
+  if (
+    !Array.isArray(nodes) ||
+    nodes.length === 0 ||
+    !positions ||
+    typeof positions !== "object" ||
+    Array.isArray(positions)
+  ) {
+    return false;
+  }
+  const posMap = positions as Record<string, { x?: number; y?: number }>;
+  for (let i = 0; i < nodes.length; i++) {
+    const nodeId = nodes[i]?.id;
+    if (!isSafeKey(nodeId)) continue;
+    const pos = safeGet(posMap, nodeId);
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isViewportShowingNodes(cy: cytoscape.Core): boolean {
+  if (!cy || cy.destroyed()) return false;
+  const nodes = cy.nodes();
+  if (nodes.length === 0) return true;
+
+  const zoom = cy.zoom();
+  const pan = cy.pan();
+  if (
+    !Number.isFinite(zoom) ||
+    zoom <= 0 ||
+    !Number.isFinite(pan?.x) ||
+    !Number.isFinite(pan?.y)
+  ) {
+    return false;
+  }
+
+  const extent = cy.extent();
+  if (
+    !extent ||
+    !Number.isFinite(extent.w) ||
+    !Number.isFinite(extent.h) ||
+    extent.w <= 0 ||
+    extent.h <= 0
+  ) {
+    return false;
+  }
+
+  const bb = nodes.boundingBox({});
+  if (
+    !bb ||
+    !Number.isFinite(bb.x1) ||
+    !Number.isFinite(bb.x2) ||
+    !Number.isFinite(bb.y1) ||
+    !Number.isFinite(bb.y2)
+  ) {
+    return false;
+  }
+
+  const intersects =
+    bb.x2 >= extent.x1 &&
+    bb.x1 <= extent.x2 &&
+    bb.y2 >= extent.y1 &&
+    bb.y1 <= extent.y2;
+  if (!intersects) return false;
+
+  for (let i = 0; i < nodes.length; i++) {
+    const pos = nodes[i].position();
+    if (
+      Number.isFinite(pos.x) &&
+      Number.isFinite(pos.y) &&
+      pos.x >= extent.x1 &&
+      pos.x <= extent.x2 &&
+      pos.y >= extent.y1 &&
+      pos.y <= extent.y2
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidSavedViewport(
+  vp: { zoom: number; pan: { x: number; y: number } } | null
+): vp is { zoom: number; pan: { x: number; y: number } } {
+  return Boolean(
+    vp &&
+      Number.isFinite(vp.zoom) &&
+      vp.zoom > 1e-4 &&
+      Number.isFinite(vp.pan?.x) &&
+      Number.isFinite(vp.pan?.y)
+  );
+}
+
+function captureValidViewport(
+  cy: cytoscape.Core
+): { zoom: number; pan: { x: number; y: number } } | null {
+  if (!cy || cy.destroyed() || cy.nodes().length === 0) return null;
+  const vp = { zoom: cy.zoom(), pan: { ...cy.pan() } };
+  return isValidSavedViewport(vp) ? vp : null;
+}
 
 function isNodePositive(node: ICustomNode): boolean {
   if (node.signConsensus === "negative") return false;
@@ -592,10 +699,10 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
 
       if (Object.keys(currentPositions).length === 0) return;
       if (!preserveViewport && !skipViewportSaveRef.current) {
-        unanimousSavedViewport = {
-          zoom: cy.zoom(),
-          pan: { ...cy.pan() },
-        };
+        const captured = captureValidViewport(cy);
+        if (captured) {
+          unanimousSavedViewport = captured;
+        }
       }
       try {
         const prev = await get("unanimous_layout");
@@ -656,10 +763,10 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       ) {
         return;
       }
-      unanimousSavedViewport = {
-        zoom: cy.zoom(),
-        pan: { ...cy.pan() },
-      };
+      const captured = captureValidViewport(cy);
+      if (captured) {
+        unanimousSavedViewport = captured;
+      }
     }, []);
 
     const [isLoading, setIsLoading] = useState(true);
@@ -690,9 +797,11 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     useEffect(() => {
       if (!unanimousLayoutEnabled) {
         unanimousHasFitted = false;
+        unanimousLastClickedVector = "";
         unanimousSavedViewport = null;
       } else if (unanimousFittedFileName !== state.fileName) {
         unanimousHasFitted = false;
+        unanimousLastClickedVector = "";
         unanimousSavedViewport = null;
         unanimousFittedFileName = state.fileName;
       }
@@ -899,6 +1008,16 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
       [clickedVector]
     );
 
+    const resolveNonPresetLayout = useCallback((): SupportedLayout => {
+      const candidate =
+        curLayoutRef.current === supportedSettings.layouts.PRESET
+          ? lastNonPresetLayoutRef.current
+          : curLayoutRef.current;
+      return candidate === supportedSettings.layouts.PRESET
+        ? supportedSettings.layouts.CIRCLE
+        : candidate;
+    }, []);
+
     const fetchData = useCallback(
       async (isCancelled?: () => boolean) => {
         const requestId = ++fetchSeqRef.current;
@@ -906,16 +1025,6 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           !isMountedRef.current ||
           requestId !== fetchSeqRef.current ||
           Boolean(isCancelled?.());
-
-        const resolveNonPresetLayout = (): SupportedLayout => {
-          const candidate =
-            curLayoutRef.current === supportedSettings.layouts.PRESET
-              ? lastNonPresetLayoutRef.current
-              : curLayoutRef.current;
-          return candidate === supportedSettings.layouts.PRESET
-            ? supportedSettings.layouts.CIRCLE
-            : candidate;
-        };
 
         try {
           setIsLoading(true);
@@ -927,15 +1036,22 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           if (unanimousEnabledRef.current) {
             if (unanimousFittedFileName !== state.fileName) {
               unanimousHasFitted = false;
+              unanimousLastClickedVector = "";
               unanimousSavedViewport = null;
               unanimousFittedFileName = state.fileName;
             }
+            const switchedFromSuperpose =
+              unanimousLastClickedVector.includes("||") &&
+              !clickedVector.includes("||");
+            unanimousLastClickedVector = clickedVector;
+
             const saved = await get("unanimous_layout");
             if (isStale()) return;
 
+            const currentNodes = graphDataRef.current.nodes;
             const { positions, hadExisting, addedMissingCount } =
               resolveUnanimousPositions(
-                graphDataRef.current.nodes,
+                currentNodes,
                 graphDataRef.current.links,
                 saved?.positions ?? {},
                 {
@@ -945,8 +1061,15 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
                   ),
                 }
               );
-            if (hadExisting) {
-              const shouldFit = !unanimousHasFitted;
+            const hasValidPositions =
+              currentNodes.length === 0 ||
+              hasValidPresetPositions(currentNodes, positions);
+
+            if (hadExisting && hasValidPositions) {
+              const shouldFit =
+                !unanimousHasFitted ||
+                switchedFromSuperpose ||
+                !isValidSavedViewport(unanimousSavedViewport);
               unanimousHasFitted = true;
               setCurLayout(supportedSettings.layouts.PRESET);
               setLayout((prev: any) => ({
@@ -982,12 +1105,25 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
               }));
             }
           } else {
+            unanimousLastClickedVector = clickedVector;
             const storedKeys = await keys();
             if (isStale()) return;
 
             if (storedKeys.includes(clickedVector + "_layout")) {
-              await applySavedGraph(isStale);
+              const applied = await applySavedGraph(isStale);
               if (isStale()) return;
+              if (!applied) {
+                const nextLayoutName = resolveNonPresetLayout();
+                if (curLayoutRef.current !== nextLayoutName) {
+                  setCurLayout(nextLayoutName);
+                }
+                setLayout((prev: any) => ({
+                  ...prev,
+                  name: nextLayoutName,
+                  positions: false,
+                  fit: true,
+                }));
+              }
             } else {
               const nextLayoutName = resolveNonPresetLayout();
               if (curLayoutRef.current !== nextLayoutName) {
@@ -1011,7 +1147,7 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           }
         }
       },
-      [clickedVector, applySavedGraph]
+      [clickedVector, applySavedGraph, resolveNonPresetLayout, state.fileName]
     );
 
     useEffect(() => {
@@ -1054,19 +1190,77 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         const cy = cyRef.current;
         if (!cy || cy.destroyed()) return;
 
+        const hasNodes = cy.nodes().length > 0 || graphDataRef.current.nodes.length > 0;
+        if (hasNodes && typeof cy.resize === "function") {
+          cy.resize();
+        }
+
+        let effectiveLayout = layout;
+        if (
+          effectiveLayout.name === supportedSettings.layouts.PRESET &&
+          graphDataRef.current.nodes.length > 0 &&
+          !hasValidPresetPositions(
+            graphDataRef.current.nodes,
+            effectiveLayout.positions
+          )
+        ) {
+          effectiveLayout = {
+            ...effectiveLayout,
+            name: resolveNonPresetLayout(),
+            positions: false,
+            fit: true,
+            animate: false,
+          };
+        }
+
         const isPresetViewportRestore =
           unanimousEnabledRef.current &&
-          layout.name === supportedSettings.layouts.PRESET &&
-          !layout.fit;
+          effectiveLayout.name === supportedSettings.layouts.PRESET &&
+          !effectiveLayout.fit;
 
-        skipViewportSaveRef.current = isPresetViewportRestore;
+        const canRestoreViewport =
+          isPresetViewportRestore && isValidSavedViewport(unanimousSavedViewport);
+
+        if (isPresetViewportRestore && !canRestoreViewport) {
+          effectiveLayout = {
+            ...effectiveLayout,
+            fit: true,
+          };
+        }
+
+        skipViewportSaveRef.current = true;
         try {
-          if (isPresetViewportRestore && unanimousSavedViewport) {
+          if (canRestoreViewport && unanimousSavedViewport) {
             cy.viewport(unanimousSavedViewport);
           }
-          layoutRef.current = cy.layout(layout);
+          layoutRef.current = cy.layout(effectiveLayout);
           if (layoutRef.current) {
             layoutRef.current.run();
+          }
+          const hasRealViewport =
+            typeof cy.width === "function" &&
+            typeof cy.height === "function" &&
+            cy.width() > 2 &&
+            cy.height() > 2;
+          if (cy.nodes().length > 0 && hasRealViewport) {
+            if (effectiveLayout.fit || !isViewportShowingNodes(cy)) {
+              if (typeof cy.resize === "function") {
+                cy.resize();
+              }
+              const fitPadding = Math.min(
+                50,
+                Math.max(0, Math.floor(Math.min(cy.width(), cy.height()) * 0.1))
+              );
+              if (typeof cy.fit === "function") {
+                cy.fit(undefined, fitPadding);
+              }
+              if (unanimousEnabledRef.current) {
+                const captured = captureValidViewport(cy);
+                if (captured) {
+                  unanimousSavedViewport = captured;
+                }
+              }
+            }
           }
         } finally {
           skipViewportSaveRef.current = false;
@@ -1078,8 +1272,10 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
     };
 
     useEffect(() => {
-      layoutRender();
-    }, [layout, curNodeSize, elements]);
+      if (!isLoading) {
+        layoutRender();
+      }
+    }, [layout, curNodeSize, elements, isLoading]);
 
     useEffect(() => {
       const cy = cyRef.current;
@@ -1170,11 +1366,30 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
           layoutRef.current = null;
         }
 
-        cy?.stop(true, true);
+        if (cy && !cy.destroyed()) {
+          cy.stop(true, true);
+        }
+      };
+    }, [clickedVector]);
+
+    useEffect(() => {
+      return () => {
+        const activeLayout = layoutRef.current;
+        const cy = cyRef.current;
+
+        if (activeLayout) {
+          activeLayout.stop();
+          activeLayout.removeAllListeners?.();
+          layoutRef.current = null;
+        }
+
+        if (cy && !cy.destroyed()) {
+          cy.stop(true, true);
+        }
         cyRef.current = null;
         initializedCyRef.current = null;
       };
-    }, [clickedVector]);
+    }, []);
 
     const stopLayout = () => {
       try {
@@ -1184,17 +1399,12 @@ const CytoscapejsComponentself = forwardRef<HTMLDivElement, IGraphProps>(
         if (activeLayout) {
           activeLayout.stop();
           activeLayout.removeAllListeners?.();
+          layoutRef.current = null;
         }
-
-        cy?.stop(true, true);
 
         if (cy && !cy.destroyed()) {
-          cy.destroy();
+          cy.stop(true, true);
         }
-
-        layoutRef.current = null;
-        cyRef.current = null;
-        initializedCyRef.current = null;
       } catch (error) {
         console.error("Error stopping layout", error);
       }

@@ -9,6 +9,7 @@ import {
   SinglePatientBarcodeResponse,
 } from "../@types/drugSandbox";
 import {
+  buildProcessToVectorMap,
   DEFAULT_ERROR_LIMIT,
   fetchDrugGroups,
   parseLMatrixFile,
@@ -18,15 +19,22 @@ import {
 
 export interface PatientDrugSandboxProps {
   graphData: ICustomGraphData;
+  vectorsHeaders?: string[];
+  processToVector?: Record<string, string>;
   propagationMode: PropagationMode;
   maxHops: number;
   activeSteadyStateBanner: string | null;
-  onApplyPatientBarcode: (res: SinglePatientBarcodeResponse) => void;
+  onApplyPatientBarcode: (
+    res: SinglePatientBarcodeResponse,
+    processToVector?: Record<string, string>
+  ) => void;
   onApplySandboxImpact: (res: DrugSandboxResponse) => void;
 }
 
 const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
   graphData,
+  vectorsHeaders,
+  processToVector,
   propagationMode,
   maxHops,
   activeSteadyStateBanner,
@@ -127,11 +135,19 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
       const parsed = await parseLMatrixFile(file);
       if (controller.signal.aborted || cohortSeqRef.current !== seq) return;
 
+      const resolvedMap = buildProcessToVectorMap(
+        parsed.processes,
+        vectorsHeaders ?? [],
+        processToVector
+      );
       const res = await resolveCohortBarcodes<CohortBarcodesResponse>(
         {
           patients: parsed.patients,
           processes: parsed.processes,
           error_limit: parsedErrorLimit,
+          ...(Object.keys(resolvedMap).length > 0
+            ? { process_to_vector: resolvedMap }
+            : {}),
         },
         controller.signal
       );
@@ -173,19 +189,30 @@ const PatientDrugSandbox: FC<PatientDrugSandboxProps> = ({
 
     try {
       const parsedErrorLimit = parseErrorLimit();
+      const resolvedMap = buildProcessToVectorMap(
+        cohort?.processes ?? Object.keys(patient.lambdas ?? {}),
+        vectorsHeaders ?? [],
+        processToVector
+      );
       const res = await resolveCohortBarcodes<SinglePatientBarcodeResponse>(
         {
           patient_id: patient.patientId,
           lambdas: patient.lambdas,
           error_limit: parsedErrorLimit,
           processes: cohort?.processes,
+          ...(Object.keys(resolvedMap).length > 0
+            ? { process_to_vector: resolvedMap }
+            : {}),
         },
         controller.signal
       );
       if (controller.signal.aborted || patientSeqRef.current !== seq) return;
 
       setSelectedPatientRes(res);
-      onApplyPatientBarcode(res);
+      onApplyPatientBarcode(
+        res,
+        Object.keys(resolvedMap).length > 0 ? resolvedMap : processToVector
+      );
     } catch (err) {
       if (
         controller.signal.aborted ||

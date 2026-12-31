@@ -16,6 +16,7 @@ jest.mock("file-saver", () => ({
 jest.mock("react-cytoscapejs", () => () => null, { virtual: true });
 
 let capturedGraphProps: any = null;
+let mockStateOverrides: any = null;
 const mockGetGraphOfVector = jest.fn();
 const mockGetSuperposedGraph = jest.fn();
 const mockSimulateImpact = jest.fn();
@@ -84,6 +85,7 @@ jest.mock("little-state-machine", () => {
         isLoading: false,
         lambdaMode: false,
         lambdas: {},
+        ...(mockStateOverrides ?? {}),
       });
 
       const actions = ReactLib.useMemo(
@@ -447,6 +449,7 @@ describe("ResultS Sprint 6 Patient Cohort & Drug Sandbox", () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    mockStateOverrides = null;
   });
 
   test("uploads cohort CSV, filters/selects patient into Superpose, analyzes drug groups, and toggles sandbox", async () => {
@@ -709,6 +712,161 @@ describe("ResultS Sprint 6 Patient Cohort & Drug Sandbox", () => {
       expect(screen.getByText(/Sandbox %w:/i)).toBeInTheDocument();
       expect(capturedGraphProps.impactResult?.collapseScore).toBe(85.0);
       expect(capturedGraphProps.impactResult?.activeBlockedCount).toBe(2);
+    });
+  });
+
+  test("auto-maps L/P/J process barcodes to G-prefixed headers, activates Superpose + vector buttons + signed lambdas, and keeps graph rendered when toggling Superpose OFF", async () => {
+    mockStateOverrides = {
+      vectorsHeaders: ["G1", "G3", "G11"],
+      thresholds: {
+        G1: { pos: 0.1, neg: -0.1 },
+        G3: { pos: 0.1, neg: -0.1 },
+        G11: { pos: 0.1, neg: -0.1 },
+      },
+      tooManyModal: { G1: 0, G3: 0, G11: 0 },
+    };
+
+    const fetchMock = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (urlStr.endsWith("/cohort/barcodes") && body.patients) {
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "cohort",
+            errorLimit: 2.17667696445674,
+            processes: ["L1", "L3", "L11"],
+            patientCount: 1,
+            distinctBarcodeCount: 1,
+            patients: [
+              {
+                patientId: "Pat_L",
+                barcode: "L3-|L11+",
+                isSteadyState: false,
+                activeVectors: ["L3", "L11"],
+                lambdas: { L1: 0.2, L3: -3.5, L11: 4.2 },
+                activeProcessLambdas: { L3: -3.5, L11: 4.2 },
+                activeProcesses: [],
+                cacheHit: false,
+              },
+            ],
+            barcodeSummary: [
+              {
+                barcode: "L3-|L11+",
+                isSteadyState: false,
+                patientCount: 1,
+                patientIds: ["Pat_L"],
+                activeVectors: ["L3", "L11"],
+              },
+            ],
+            cacheStats: { hits: 0, misses: 1, size: 1, maxsize: 4096 },
+          }),
+        } as Response;
+      }
+
+      if (urlStr.endsWith("/cohort/barcodes") && body.lambdas) {
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "single_patient",
+            errorLimit: 2.17667696445674,
+            patientId: "Pat_L",
+            barcode: "L3-|L11+",
+            isSteadyState: false,
+            activeVectors: ["L3", "L11"],
+            lambdas: { L1: 0.2, L3: -3.5, L11: 4.2 },
+            activeProcessLambdas: { L3: -3.5, L11: 4.2 },
+            activeProcesses: [],
+            cacheHit: true,
+            cacheStats: { hits: 1, misses: 1, size: 1, maxsize: 4096 },
+          }),
+        } as Response;
+      }
+
+      throw new Error(`Unexpected fetch URL: ${urlStr}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<Result step={5} goNextStep={jest.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+    });
+
+    const csvFile = new File(
+      ["PatientID,L1,L3,L11\nPat_L,0.2,-3.5,4.2\n"],
+      "cohort_l.csv",
+      { type: "text/csv" }
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Upload Patient Cohort"), {
+        target: { files: [csvFile] },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Pat_L")).toBeInTheDocument();
+    });
+
+    // Verify PatientDrugSandbox sent generic process_to_vector mapping to backend
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/cohort\/barcodes$/),
+      expect.objectContaining({
+        body: expect.stringContaining('"process_to_vector":{"L1":"G1","L3":"G3","L11":"G11"}'),
+      })
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Pat_L/i }));
+    });
+
+    await waitFor(() => {
+      expect(mockGetSuperposedGraph).toHaveBeenCalledWith(
+        ["G3", "G11"],
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        0.4,
+        false,
+        expect.any(Function),
+        expect.any(Function),
+        true,
+        expect.objectContaining({ G3: -3.5, G11: 4.2 })
+      );
+    });
+
+    // Superpose mode and matching vector buttons are active with exact signed lambdas
+    expect(screen.getByRole("button", { name: /Superpose/i })).toHaveClass("active-btn");
+    expect(screen.getByRole("button", { name: /G3/i })).toHaveClass("active-btn");
+    expect(screen.getByRole("button", { name: /G11/i })).toHaveClass("active-btn");
+    expect((screen.getByLabelText("Lambda for G3") as HTMLInputElement).value).toBe("-3.5");
+    expect((screen.getByLabelText("Lambda for G11") as HTMLInputElement).value).toBe("4.2");
+    expect(capturedGraphProps.unanimousLayoutEnabled).toBe(true);
+
+    // Toggle Superpose OFF with Unanimous Layout ON -> switches back to single vector G3 and renders graph
+    mockGetGraphOfVector.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Superpose/i }));
+    });
+
+    await waitFor(() => {
+      expect(mockGetGraphOfVector).toHaveBeenCalledWith(
+        "G3",
+        expect.any(Object),
+        0.4,
+        false,
+        expect.any(Function),
+        expect.any(Function),
+        "none",
+        undefined,
+        true,
+        -3.5
+      );
+      expect(screen.getByTestId("cytoscape-graph")).toBeInTheDocument();
+      expect(capturedGraphProps.clickedVector).toBe("G3");
+      expect(capturedGraphProps.unanimousLayoutEnabled).toBe(true);
+      expect(capturedGraphProps.graphData.nodes.length).toBeGreaterThan(0);
     });
   });
 });

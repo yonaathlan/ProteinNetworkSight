@@ -50,6 +50,8 @@ export interface CohortBarcodesResponse {
   patients: PatientBarcodeInfo[];
   barcodeSummary: BarcodeSummaryItem[];
   cacheStats: BarcodeCacheStats;
+  processToVector?: Record<string, string>;
+  process_to_vector?: Record<string, string>;
 }
 
 export interface SinglePatientBarcodeResponse {
@@ -64,6 +66,8 @@ export interface SinglePatientBarcodeResponse {
   activeProcesses: ActiveProcessDescriptor[];
   cacheHit: boolean;
   cacheStats: BarcodeCacheStats;
+  processToVector?: Record<string, string>;
+  process_to_vector?: Record<string, string>;
 }
 
 export interface DirectBarcodeResponse {

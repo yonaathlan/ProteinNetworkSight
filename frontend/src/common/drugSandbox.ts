@@ -18,6 +18,141 @@ import { hasOwn, isSafeKey, safeSet } from "./safeObject";
 
 export const DEFAULT_ERROR_LIMIT = 2.17667696445674;
 
+function normalizeProcessToken(rawToken: string): {
+  raw: string;
+  unsigned: string;
+} {
+  const raw = rawToken.trim();
+  const unsigned = raw.replace(/[+-]+$/, "").trim();
+  return { raw, unsigned };
+}
+
+function resolveHeaderCaseInsensitive(
+  candidate: string,
+  vectorsHeaders: string[]
+): string | null {
+  if (!candidate) return null;
+  if (vectorsHeaders.includes(candidate)) return candidate;
+  const lower = candidate.toLowerCase();
+  const ciMatches = vectorsHeaders.filter((h) => h.toLowerCase() === lower);
+  return ciMatches.length === 1 ? ciMatches[0] : null;
+}
+
+function extractTrailingInteger(token: string): string | null {
+  const match = /^[^\d]*(\d+)$/.exec(token);
+  if (!match) return null;
+  return match[1].replace(/^0+/, "") || "0";
+}
+
+/**
+ * Maps a barcode/process token (e.g. "L3", "L3-", "P3", "J3+", "Process_3")
+ * to a graph vector header in `vectorsHeaders`:
+ * (a) Explicit `processToVector` mapping (if provided and resolves to a header),
+ * (b) Exact / case-insensitive match against `vectorsHeaders`,
+ * (c) Unique trailing numeric-index match via `/^[^\d]*(\d+)$/` on both token
+ *     and vector header (fails closed if 0 or >1 headers share that index).
+ */
+export function mapProcessToVector(
+  rawProcess: string,
+  vectorsHeaders: string[],
+  processToVector?: Record<string, string>
+): string | null {
+  if (
+    !rawProcess ||
+    !Array.isArray(vectorsHeaders) ||
+    vectorsHeaders.length === 0
+  ) {
+    return null;
+  }
+
+  const uniqueHeaders = Array.from(new Set(vectorsHeaders));
+  const { raw, unsigned } = normalizeProcessToken(rawProcess);
+  if (!raw) return null;
+
+  // (a) First honor any explicit process_to_vector mapping if provided
+  if (processToVector && typeof processToVector === "object") {
+    const candidates = unsigned && unsigned !== raw ? [raw, unsigned] : [raw];
+    for (const key of candidates) {
+      if (isSafeKey(key) && hasOwn(processToVector, key)) {
+        const target = processToVector[key];
+        if (typeof target === "string") {
+          return resolveHeaderCaseInsensitive(target.trim(), uniqueHeaders);
+        }
+        return null;
+      }
+    }
+    const lowerCandidates = candidates.map((c) => c.toLowerCase());
+    for (const mapKey of Object.keys(processToVector)) {
+      if (!isSafeKey(mapKey)) continue;
+      if (lowerCandidates.includes(mapKey.toLowerCase())) {
+        const target = processToVector[mapKey];
+        if (typeof target === "string") {
+          return resolveHeaderCaseInsensitive(target.trim(), uniqueHeaders);
+        }
+        return null;
+      }
+    }
+  }
+
+  // (b) Next try exact / case-insensitive match against vectorsHeaders
+  const exactRaw = resolveHeaderCaseInsensitive(raw, uniqueHeaders);
+  if (exactRaw) return exactRaw;
+  if (unsigned && unsigned !== raw) {
+    const exactUnsigned = resolveHeaderCaseInsensitive(unsigned, uniqueHeaders);
+    if (exactUnsigned) return exactUnsigned;
+  }
+
+  // (c) Fallback to generic trailing numeric-index match if uniquely matched
+  const tokenForIndex = unsigned || raw;
+  const procIndex = extractTrailingInteger(tokenForIndex);
+  if (procIndex === null) return null;
+
+  const indexMatches = uniqueHeaders.filter(
+    (header) => extractTrailingInteger(header.trim()) === procIndex
+  );
+  return indexMatches.length === 1 ? indexMatches[0] : null;
+}
+
+/**
+ * Builds a fail-closed `process_to_vector` mapping from cohort process headers
+ * to graph `vectorsHeaders`. Any process that maps ambiguously (shares a target
+ * header with another unmapped process) is omitted.
+ */
+export function buildProcessToVectorMap(
+  processes: string[],
+  vectorsHeaders: string[],
+  explicitMapping?: Record<string, string>
+): Record<string, string> {
+  const mapping: Record<string, string> = Object.create(null);
+  if (!Array.isArray(processes) || !Array.isArray(vectorsHeaders)) {
+    return mapping;
+  }
+
+  const candidateByProcess = new Map<string, string>();
+  const targetCounts = new Map<string, number>();
+
+  for (const proc of processes) {
+    if (!isSafeKey(proc)) continue;
+    const mapped = mapProcessToVector(proc, vectorsHeaders, explicitMapping);
+    if (mapped) {
+      candidateByProcess.set(proc, mapped);
+      targetCounts.set(mapped, (targetCounts.get(mapped) ?? 0) + 1);
+    }
+  }
+
+  candidateByProcess.forEach((target, proc) => {
+    const isExplicit =
+      explicitMapping !== undefined &&
+      isSafeKey(proc) &&
+      hasOwn(explicitMapping, proc);
+    if (isExplicit || targetCounts.get(target) === 1) {
+      safeSet(mapping, proc, target);
+    }
+  });
+
+  return mapping;
+}
+
 function readFileAsText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

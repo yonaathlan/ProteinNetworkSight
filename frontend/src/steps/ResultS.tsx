@@ -27,30 +27,24 @@ import { getGraphOfVector, getSuperposedGraph } from "../common/Helpers";
 import { getSuperpositionKey } from "../common/superposition";
 import { simulateImpact } from "../common/impact";
 import { optimizeTargets } from "../common/optimizer";
-import { toImpactResponseFromSandbox } from "../common/drugSandbox";
+import {
+  mapProcessToVector,
+  toImpactResponseFromSandbox,
+} from "../common/drugSandbox";
 import {
   DrugSandboxResponse,
   SinglePatientBarcodeResponse,
 } from "../@types/drugSandbox";
 import PatientDrugSandbox from "../components/PatientDrugSandbox";
-import { isSafeKey, safeGet, safeSet } from "../common/safeObject";
+import { hasOwn, isSafeKey, safeGet, safeSet } from "../common/safeObject";
 import { MAX_NODES_PER_GRAPH } from "../Constants";
 
-function mapVectorToHeader(
+export function mapVectorToHeader(
   rawVector: string,
-  vectorsHeaders: string[]
+  vectorsHeaders: string[],
+  processToVector?: Record<string, string>
 ): string | null {
-  if (vectorsHeaders.includes(rawVector)) return rawVector;
-  const lower = rawVector.toLowerCase();
-  const ciMatch = vectorsHeaders.find((h) => h.toLowerCase() === lower);
-  if (ciMatch) return ciMatch;
-  const pMatch = /^p(\d+)$/i.exec(rawVector.trim());
-  if (pMatch) {
-    const gTarget = `g${pMatch[1]}`;
-    const gMatch = vectorsHeaders.find((h) => h.toLowerCase() === gTarget);
-    if (gMatch) return gMatch;
-  }
-  return null;
+  return mapProcessToVector(rawVector, vectorsHeaders, processToVector);
 }
 
 function cloneBlockedByVector(
@@ -742,7 +736,10 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
   );
 
   const handleApplyPatientBarcode = useCallback(
-    (res: SinglePatientBarcodeResponse) => {
+    (
+      res: SinglePatientBarcodeResponse,
+      explicitProcessToVector?: Record<string, string>
+    ) => {
       currGraphRef.current?.stopLayout();
       const headers = state.vectorsHeaders;
       const mergedLambdas: Record<string, number> = Object.create(null);
@@ -778,31 +775,105 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
       }
 
       setActiveSteadyStateBanner(null);
+
+      const processToVector: Record<string, string> = Object.create(null);
+      for (const sourceMap of [
+        res.processToVector,
+        res.process_to_vector,
+        explicitProcessToVector,
+      ]) {
+        if (sourceMap && typeof sourceMap === "object") {
+          for (const k of Object.keys(sourceMap)) {
+            if (isSafeKey(k) && typeof sourceMap[k] === "string") {
+              safeSet(processToVector, k, sourceMap[k]);
+            }
+          }
+        }
+      }
+      const hasExplicitMap = Object.keys(processToVector).length > 0;
+      const effectiveMap = hasExplicitMap ? processToVector : undefined;
+
       const matchedVectors: string[] = [];
-      for (const rawVec of res.activeVectors) {
-        const mapped = mapVectorToHeader(rawVec, headers);
+      const addMatched = (rawToken: string | undefined) => {
+        if (!rawToken) return;
+        const mapped = mapVectorToHeader(rawToken, headers, effectiveMap);
         if (mapped && !matchedVectors.includes(mapped)) {
           matchedVectors.push(mapped);
         }
+      };
+
+      for (const rawVec of res.activeVectors ?? []) {
+        addMatched(rawVec);
+      }
+      if (matchedVectors.length === 0 && Array.isArray(res.activeProcesses)) {
+        for (const proc of res.activeProcesses) {
+          addMatched(proc.vector || proc.process);
+        }
+      }
+      if (matchedVectors.length === 0 && res.barcode) {
+        for (const token of res.barcode.split("|")) {
+          addMatched(token);
+        }
       }
 
+      const assignedInBatch = new Set<string>();
       for (const [rawVec, rawVal] of Object.entries(
         res.activeProcessLambdas ?? {}
       )) {
-        const mapped = mapVectorToHeader(rawVec, headers);
+        const mapped = mapVectorToHeader(rawVec, headers, effectiveMap);
         if (mapped && isSafeKey(mapped) && Number.isFinite(rawVal)) {
           safeSet(mergedLambdas, mapped, rawVal);
+          assignedInBatch.add(mapped);
         }
       }
 
-      if (matchedVectors.length > 0) {
-        const nextSuperpose = matchedVectors.length > 1;
-        setSelectedVectors(matchedVectors);
-        setSuperposeMode(nextSuperpose);
-        if (nextSuperpose) {
-          setUnanimousLayout(true);
+      if (Array.isArray(res.activeProcesses)) {
+        for (const proc of res.activeProcesses) {
+          const mapped =
+            mapVectorToHeader(proc.vector, headers, effectiveMap) ??
+            mapVectorToHeader(proc.process, headers, effectiveMap);
+          if (!mapped || !isSafeKey(mapped) || assignedInBatch.has(mapped)) {
+            continue;
+          }
+          const rawFromLambdas =
+            res.lambdas && isSafeKey(proc.process) && hasOwn(res.lambdas, proc.process)
+              ? res.lambdas[proc.process]
+              : undefined;
+          const candidateVal = Number.isFinite(proc.lambda)
+            ? proc.lambda
+            : Number.isFinite(rawFromLambdas)
+              ? rawFromLambdas
+              : proc.canonicalLambda;
+          if (candidateVal !== undefined && Number.isFinite(candidateVal)) {
+            safeSet(mergedLambdas, mapped, candidateVal);
+            assignedInBatch.add(mapped);
+          }
         }
       }
+
+      if (res.lambdas && typeof res.lambdas === "object") {
+        for (const rawVec of res.activeVectors ?? []) {
+          const mapped = mapVectorToHeader(rawVec, headers, effectiveMap);
+          if (!mapped || !isSafeKey(mapped) || assignedInBatch.has(mapped)) {
+            continue;
+          }
+          if (isSafeKey(rawVec) && hasOwn(res.lambdas, rawVec)) {
+            const val = res.lambdas[rawVec];
+            if (Number.isFinite(val)) {
+              safeSet(mergedLambdas, mapped, val);
+              assignedInBatch.add(mapped);
+            }
+          }
+        }
+      }
+
+      if (matchedVectors.length === 0) {
+        return;
+      }
+
+      setSelectedVectors(matchedVectors);
+      setSuperposeMode(true);
+      setUnanimousLayout(true);
       setLambdaMode(true);
       setLambdas(mergedLambdas);
       actionsRef.current.updateLambdaSettings?.({
@@ -887,15 +958,13 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
 
   const handleToggleSuperposeMode = () => {
     currGraphRef.current?.stopLayout();
-    setSuperposeMode((prev) => {
-      const next = !prev;
-      if (!next && selectedVectors.length > 1) {
-        setSelectedVectors([selectedVectors[0]]);
-      } else if (next) {
-        setUnanimousLayout(true);
-      }
-      return next;
-    });
+    const next = !superposeMode;
+    setSuperposeMode(next);
+    if (!next && selectedVectors.length > 1) {
+      setSelectedVectors([selectedVectors[0]]);
+    } else if (next) {
+      setUnanimousLayout(true);
+    }
   };
 
   const handleSelectAllVectors = () => {
@@ -1012,6 +1081,7 @@ const Result: FC<IStepProps> = ({ step, goNextStep }) => {
           {!sandboxCollapsed && (
             <PatientDrugSandbox
               graphData={graphData}
+              vectorsHeaders={state.vectorsHeaders}
               propagationMode={propagationMode}
               maxHops={maxHops}
               activeSteadyStateBanner={activeSteadyStateBanner}

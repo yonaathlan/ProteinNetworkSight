@@ -131,7 +131,7 @@ jest.mock("little-state-machine", () => {
   };
 });
 
-import Result from "../steps/ResultS";
+import Result, { mapVectorToHeader } from "../steps/ResultS";
 import Panel from "./Panel";
 import {
   applyCascadeClassesToCy,
@@ -139,6 +139,8 @@ import {
   buildSeparatedPieAndBorderData,
   CASCADE_STYLES,
   CytoscapeStyle,
+  hasValidPresetPositions,
+  isViewportShowingNodes,
   OPTIMIZER_STYLES,
   resolveNodeFillColor,
   updateEdgeOpacityInStyles,
@@ -996,5 +998,57 @@ describe("ResultS isolated cascade loading and error state", () => {
     expect(
       resolveNodeFillColor(true, false, "mixed", true, "#0047AB", "#ff0000")
     ).toBe("#f9931f");
+  });
+
+  test("mapVectorToHeader supports exact, L/P/J->G index mapping, and ambiguous multi-header rejection", () => {
+    const gHeaders = ["G1", "G2", "G3", "G18"];
+    expect(mapVectorToHeader("G3", gHeaders)).toBe("G3");
+    expect(mapVectorToHeader("g3", gHeaders)).toBe("G3");
+    expect(mapVectorToHeader("L3", gHeaders)).toBe("G3");
+    expect(mapVectorToHeader("P3", gHeaders)).toBe("G3");
+    expect(mapVectorToHeader("J3", gHeaders)).toBe("G3");
+    expect(mapVectorToHeader("L3", ["G3", "V3"])).toBeNull();
+    expect(mapVectorToHeader("L3", ["G3", "V3"], { L3: "G3" })).toBe("G3");
+  });
+
+  test("hasValidPresetPositions and isViewportShowingNodes guard against empty/stale preset coords and off-screen viewports", () => {
+    const nodes = [
+      { id: "A", string_name: "A", info: "", color: "#0047AB", size: 1, drug: [], links: [], linksWeights: 0 },
+      { id: "B", string_name: "B", info: "", color: "#0047AB", size: 1, drug: [], links: [], linksWeights: 0 },
+    ];
+    expect(hasValidPresetPositions(nodes, {})).toBe(false);
+    expect(hasValidPresetPositions(nodes, { A: { x: 10, y: 20 } })).toBe(false);
+    expect(
+      hasValidPresetPositions(nodes, {
+        A: { x: 10, y: Number.NaN },
+        B: { x: 50, y: 60 },
+      })
+    ).toBe(false);
+    expect(
+      hasValidPresetPositions(nodes, {
+        A: { x: 10, y: 20 },
+        B: { x: 50, y: 60 },
+      })
+    ).toBe(true);
+
+    const cy = cytoscape({
+      headless: true,
+      styleEnabled: true,
+      elements: [
+        { data: { id: "A" }, position: { x: 100, y: 100 } },
+        { data: { id: "B" }, position: { x: 200, y: 200 } },
+      ],
+    });
+    // Stub positive viewport dimensions in headless mode to exercise extent intersection
+    Object.defineProperty(cy, "width", { value: () => 400 });
+    Object.defineProperty(cy, "height", { value: () => 400 });
+
+    cy.viewport({ zoom: 1, pan: { x: 5000, y: 5000 } });
+    expect(isViewportShowingNodes(cy)).toBe(false);
+
+    cy.fit(undefined, 20);
+    expect(isViewportShowingNodes(cy)).toBe(true);
+
+    cy.destroy();
   });
 });

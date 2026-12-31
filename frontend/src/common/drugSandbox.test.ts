@@ -2,6 +2,8 @@ import { utils, write } from "xlsx";
 import { MAX_FILE_SIZE_BYTES } from "../Constants";
 import { DrugSandboxResponse } from "../@types/drugSandbox";
 import {
+  buildProcessToVectorMap,
+  mapProcessToVector,
   parseLMatrixFile,
   toImpactResponseFromSandbox,
 } from "./drugSandbox";
@@ -134,5 +136,53 @@ describe("drugSandbox utilities", () => {
     expect(mapped.impactedCount).toBe(2);
     expect(mapped.impactedByNode.EGFR.hop).toBe(0);
     expect(mapped.hops["1"][0].id).toBe("BRAF");
+  });
+
+  test("mapProcessToVector handles explicit mapping, exact/CI match, generic prefix->index match, and ambiguous rejection", () => {
+    const gHeaders = ["G1", "G2", "G3", "G11"];
+
+    // Exact and case-insensitive match
+    expect(mapProcessToVector("G3", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("g3", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("G11+", gHeaders)).toBe("G11");
+
+    // Generic trailing numeric-index match without hardcoded L/P prefixes
+    expect(mapProcessToVector("L3", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("P3", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("J3", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("Process_3", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("L3-", gHeaders)).toBe("G3");
+    expect(mapProcessToVector("J11+", gHeaders)).toBe("G11");
+    expect(mapProcessToVector("L3", ["V1", "V2", "V3"])).toBe("V3");
+
+    // Ambiguous multi-header rejection (fail closed)
+    expect(mapProcessToVector("L3", ["G3", "V3"])).toBeNull();
+    expect(mapProcessToVector("P3", ["G3", "V3"])).toBeNull();
+    expect(mapProcessToVector("J3", ["P3", "G3"])).toBeNull();
+
+    // Unmatched or non-trailing digits fail closed
+    expect(mapProcessToVector("L99", gHeaders)).toBeNull();
+    expect(mapProcessToVector("P1_V3", gHeaders)).toBeNull();
+    expect(mapProcessToVector("Alpha", gHeaders)).toBeNull();
+
+    // Explicit process_to_vector mapping takes precedence even over ambiguous headers
+    expect(
+      mapProcessToVector("L3", ["G3", "V3"], { L3: "G3" })
+    ).toBe("G3");
+    expect(
+      mapProcessToVector("L3-", ["G3", "V3"], { L3: "V3" })
+    ).toBe("V3");
+
+    // buildProcessToVectorMap maps 1-to-1 and omits collisions
+    expect(
+      buildProcessToVectorMap(["L1", "L3", "L11"], gHeaders)
+    ).toEqual({
+      L1: "G1",
+      L3: "G3",
+      L11: "G11",
+    });
+    expect(
+      buildProcessToVectorMap(["L3", "P3"], ["G3"])
+    ).toEqual({});
   });
 });
